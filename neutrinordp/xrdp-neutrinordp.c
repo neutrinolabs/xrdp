@@ -1751,6 +1751,7 @@ lfreerdp_pointer_new(rdpContext *context,
                                      src, 32, 32, 1, 32 / 8);
     }
     else if (pointer_new->xorBpp >= 8 &&
+             pointer_new->xorBpp <= 32 &&
              pointer_new->colorPtrAttr.width == 32 &&
              pointer_new->colorPtrAttr.height == 32)
     {
