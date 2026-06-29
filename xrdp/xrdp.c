@@ -367,6 +367,14 @@ read_xrdp_ini_startup_params(struct xrdp_startup_params *startup_params)
     {
         g_file_close(fd);
     }
+
+    if (rv == 0)
+    {
+        // Check the runtime_user and runtime_group configuration looks OK
+        // This call logs errors
+        rv = xrdp_drop_privileges(startup_params, XDP_CHECK_ONLY);
+    }
+
     return rv;
 }
 
@@ -424,45 +432,6 @@ xrdp_sanity_check(void)
     }
 
     return 0;
-}
-
-/*****************************************************************************/
-static int
-check_drop_privileges(struct xrdp_startup_params *startup_params)
-{
-    int rv = 1;
-    const char *user = startup_params->runtime_user;
-    const char *group = startup_params->runtime_group;
-    int entry_uid = g_getuid();
-    int entry_gid = g_getgid();
-
-    // Regard a user as privileged if either the UID or GID is zero
-    int privileged_user = (entry_uid == 0 || entry_gid == 0);
-    if (!privileged_user)
-    {
-        // xrdp daemon UID:GID is already set by whatever started it. We'll
-        // log this as it may be unexpected and continue. We don't have
-        // any privilege to override this.
-        LOG(LOG_LEVEL_INFO,
-            "xrdp is already running as an unprivileged user uid=%d gid=%d",
-            entry_uid, entry_gid);
-        rv = 0;
-    }
-    else if (user[0] == '\0' || group[0] == '\0')
-    {
-        LOG(LOG_LEVEL_ERROR,
-            "Both a runtime_user and a runtime_group MUST be specified");
-    }
-    else
-    {
-        rv = g_drop_privileges(user, group);
-        if (rv == 0)
-        {
-            LOG(LOG_LEVEL_INFO, "Switched user:group to %s:%s", user, group);
-        }
-    }
-
-    return rv;
 }
 
 /*****************************************************************************/
@@ -667,7 +636,6 @@ main(int argc, char **argv)
 
     daemon = !startup_params.no_daemon;
 
-
     if (daemon)
     {
         /* make sure containing directory exists */
@@ -755,7 +723,17 @@ main(int argc, char **argv)
         LOG(LOG_LEVEL_ALWAYS, "Failed to start xrdp daemon, "
             "possibly address already in use.");
     }
-    else if (check_drop_privileges(&startup_params) == 0)
+    // If we're not in forking mode, we drop privileges before
+    // accepting connections. In forking mode we can't do this,
+    // as we need to maintain UID/GID separation between the main
+    // listener and its sub-processes.
+    else if (!startup_params.fork &&
+             xrdp_drop_privileges(&startup_params, 0) != 0)
+    {
+        LOG(LOG_LEVEL_ALWAYS,
+            "Failed to drop xrdp privileges in non-forking mode");
+    }
+    else
     {
         g_set_threadid(tc_get_threadid());
         g_signal_user_interrupt(xrdp_shutdown); /* SIGINT */

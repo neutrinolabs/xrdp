@@ -694,6 +694,7 @@ xrdp_listen_fork(struct xrdp_listen *self, struct trans *server_trans)
     if (pid == 0)
     {
         /* child */
+
         /* recreate some main globals */
         xrdp_child_fork();
         /* recreate the process done wait object, not used in fork mode */
@@ -708,13 +709,17 @@ xrdp_listen_fork(struct xrdp_listen *self, struct trans *server_trans)
         }
         list_delete(self->trans_list);
         self->trans_list = NULL;
-        /* new connect instance */
-        process = xrdp_process_create(self, 0);
-        process->server_trans = server_trans;
-        g_process = process;
-        xrdp_process_run(0);
-        tc_sem_dec(g_process_sem);
-        xrdp_process_delete(process);
+        /* Drop privileges so we can't affect the parent */
+        if (xrdp_drop_privileges(self->startup_params, 0) == 0)
+        {
+            /* new connect instance */
+            process = xrdp_process_create(self, 0);
+            process->server_trans = server_trans;
+            g_process = process;
+            xrdp_process_run(0);
+            tc_sem_dec(g_process_sem);
+            xrdp_process_delete(process);
+        }
         /* mark this process to exit */
         g_set_term(1);
         return 1;
