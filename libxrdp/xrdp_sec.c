@@ -1189,7 +1189,7 @@ xrdp_sec_recv_fastpath(struct xrdp_sec *self, struct stream *s)
                 return 1;
             }
         }
-        else
+        else if (self->crypt_level > CRYPT_LEVEL_NONE)
         {
             if (!s_check_rem_and_log(s, 8,
                                      "Parsing [MS-RDPBCGR] TS_FP_INPUT_PDU dataSignature"))
@@ -1205,6 +1205,15 @@ xrdp_sec_recv_fastpath(struct xrdp_sec *self, struct stream *s)
                 LOG(LOG_LEVEL_ERROR, "MAC checksum error for FP-non-FIPS PDU");
                 return 1;
             }
+        }
+        else
+        {
+            /* Client asserted FASTPATH_INPUT_ENCRYPTED but no RDP-layer
+             * crypto was negotiated (e.g. TLS). Reject rather than
+             * dereferencing an uncreated RC4 context. */
+            LOG(LOG_LEVEL_ERROR, "Client set FASTPATH_INPUT_ENCRYPTED with "
+                "crypt_level %d; rejecting PDU", self->crypt_level);
+            return 1;
         }
     }
 
