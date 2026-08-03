@@ -30,6 +30,7 @@
 #include "defines.h"
 #include "sound.h"
 #include "clipboard.h"
+#include "dechunker.h"
 #include "devredir.h"
 #include "list.h"
 #include "file.h"
@@ -437,6 +438,14 @@ process_message_channel_setup(struct stream *s)
         }
         else if (g_strcasecmp(ci->name, RDPDR_SVC_CHANNEL_NAME) == 0)
         {
+            ci->dc = vc_dechunker_init(RDPDR_SVC_CHANNEL_NAME,
+                                       CHANNEL_CHUNK_LENGTH);
+            if (ci->dc == NULL)
+            {
+                LOG(LOG_LEVEL_WARNING,
+                    "No memory for dechunker for " RDPDR_SVC_CHANNEL_NAME);
+                return 1;
+            }
             g_rdpdr_index = g_num_chan_items;
             g_rdpdr_chan_id = ci->id;
         }
@@ -519,7 +528,9 @@ process_message_channel_data(struct stream *s)
         }
         else if (chan_id == g_rdpdr_chan_id)
         {
-            rv = devredir_data_in(s, chan_id, chan_flags, length, total_length);
+            rv = devredir_data_in(s,
+                                  g_chan_items[g_rdpdr_index].dc,
+                                  chan_id, chan_flags, total_length);
         }
         else if (chan_id == g_rail_chan_id)
         {
@@ -1547,7 +1558,25 @@ api_con_trans_list_remove_all(void)
 }
 
 /*****************************************************************************/
-THREAD_RV THREAD_CC
+static void
+deinit_all_modules(void)
+{
+    int i;
+    clipboard_deinit();
+    sound_deinit();
+    devredir_deinit();
+    rail_deinit();
+    /* Remove any dechunkers */
+    for (i = 0; i < g_num_chan_items; ++i)
+    {
+        vc_dechunker_free(g_chan_items[i].dc);
+        g_chan_items[i].dc = NULL;
+    }
+    g_num_chan_items = 0;
+}
+
+/*****************************************************************************/
+static THREAD_RV THREAD_CC
 channel_thread_loop(void *in_val)
 {
     tbus objs[32];
@@ -1581,10 +1610,7 @@ channel_thread_loop(void *in_val)
             if (g_is_wait_obj_set(g_term_event))
             {
                 LOG_DEVEL(LOG_LEVEL_INFO, "channel_thread_loop: g_term_event set");
-                clipboard_deinit();
-                sound_deinit();
-                devredir_deinit();
-                rail_deinit();
+                deinit_all_modules();
                 break;
             }
 
@@ -1604,10 +1630,7 @@ channel_thread_loop(void *in_val)
                     LOG_DEVEL(LOG_LEVEL_INFO, "channel_thread_loop: "
                               "trans_check_wait_objs error resetting");
 
-                    clipboard_deinit();
-                    sound_deinit();
-                    devredir_deinit();
-                    rail_deinit();
+                    deinit_all_modules();
                     /* delete g_con_trans */
                     trans_delete(g_con_trans);
                     g_con_trans = 0;
