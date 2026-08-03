@@ -176,6 +176,7 @@ x-special/gnome-copied-files
 #include "clipboard.h"
 #include "clipboard_file.h"
 #include "clipboard_common.h"
+#include "dechunker.h"
 #include "xcommon.h"
 #include "chansrv_fuse.h"
 #include "ms-rdpeclip.h"
@@ -1418,81 +1419,45 @@ clipboard_process_clip_caps(struct stream *s, int clip_msg_status,
 }
 
 /*****************************************************************************/
-int
-clipboard_data_in(struct stream *s, int chan_id, int chan_flags, int length,
-                  int total_length)
+static int
+process_clipboard_pdu(struct stream *s)
 {
     int clip_msg_id;
     int clip_msg_len;
     int clip_msg_status;
-    int rv;
-    struct stream *ls;
+    int rv = 0;
 
-    if (!g_clip_up)
-    {
-        LOG_DEVEL(LOG_LEVEL_ERROR, "aborting clipboard_data_in - clipboard has not "
-                  "been initialized");
-        /* we return 0 here to indicate no protocol problem occurred */
-        return 0;
-    }
+    LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_data_in: "
+              "total_length %d in_request %d g_ins->size %d",
+              s_rem(s), g_clip_c2s.in_request, g_ins->size);
 
-    LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_data_in: chan_id %d "
-              "chan_flags 0x%x length %d total_length %d "
-              "in_request %d g_ins->size %d",
-              chan_id, chan_flags, length, total_length,
-              g_clip_c2s.in_request, g_ins->size);
-
-    if ((chan_flags & 3) == 3)
-    {
-        ls = s;
-    }
-    else
-    {
-        if (chan_flags & 1)
-        {
-            init_stream(g_ins, total_length);
-        }
-
-        in_uint8a(s, g_ins->end, length);
-        g_ins->end += length;
-
-        if ((chan_flags & 2) == 0)
-        {
-            return 0;
-        }
-
-        ls = g_ins;
-    }
-
-    in_uint16_le(ls, clip_msg_id);
-    in_uint16_le(ls, clip_msg_status);
-    in_uint32_le(ls, clip_msg_len);
+    in_uint16_le(s, clip_msg_id);
+    in_uint16_le(s, clip_msg_status);
+    in_uint32_le(s, clip_msg_len);
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_data_in: clip_msg_id %d "
               "clip_msg_status %d clip_msg_len %d",
               clip_msg_id, clip_msg_status, clip_msg_len);
-    rv = 0;
 
-    LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_data_in: %d", clip_msg_id);
     switch (clip_msg_id)
     {
         /* sent by client or server when its local system clipboard is   */
         /* updated with new clipboard data; contains Clipboard Format ID */
         /* and name pairs of new Clipboard Formats on the clipboard.     */
         case CB_FORMAT_LIST: /* 2 CLIPRDR_FORMAT_ANNOUNCE */
-            rv = clipboard_process_format_announce(ls, clip_msg_status,
+            rv = clipboard_process_format_announce(s, clip_msg_status,
                                                    clip_msg_len);
             break;
         /* response to CB_FORMAT_LIST; used to indicate whether */
         /* processing of the Format List PDU was successful     */
         case CB_FORMAT_LIST_RESPONSE: /* 3 CLIPRDR_FORMAT_ACK */
-            rv = clipboard_process_format_ack(ls, clip_msg_status,
+            rv = clipboard_process_format_ack(s, clip_msg_status,
                                               clip_msg_len);
             break;
         /* sent by recipient of CB_FORMAT_LIST; used to request data for one */
         /* of the formats that was listed in CB_FORMAT_LIST                  */
         case CB_FORMAT_DATA_REQUEST: /* 4 CLIPRDR_DATA_REQUEST */
-            rv = clipboard_process_data_request(ls, clip_msg_status,
+            rv = clipboard_process_data_request(s, clip_msg_status,
                                                 clip_msg_len);
             break;
         /* sent as a reply to CB_FORMAT_DATA_REQUEST; used to indicate */
@@ -1501,19 +1466,19 @@ clipboard_data_in(struct stream *s, int chan_id, int chan_flags, int length,
         /* CB_FORMAT_DATA_RESPONSE includes contents of requested      */
         /* clipboard data.                                             */
         case CB_FORMAT_DATA_RESPONSE: /* 5 CLIPRDR_DATA_RESPONSE */
-            rv = clipboard_process_data_response(ls, clip_msg_status,
+            rv = clipboard_process_data_response(s, clip_msg_status,
                                                  clip_msg_len);
             break;
         case CB_CLIP_CAPS: /* 7 */
-            rv = clipboard_process_clip_caps(ls, clip_msg_status,
+            rv = clipboard_process_clip_caps(s, clip_msg_status,
                                              clip_msg_len);
             break;
         case CB_FILECONTENTS_REQUEST: /* 8 */
-            rv = clipboard_process_file_request(ls, clip_msg_status,
+            rv = clipboard_process_file_request(s, clip_msg_status,
                                                 clip_msg_len);
             break;
         case CB_FILECONTENTS_RESPONSE: /* 9 */
-            rv = clipboard_process_file_response(ls, clip_msg_status,
+            rv = clipboard_process_file_response(s, clip_msg_status,
                                                  clip_msg_len);
             break;
         default:
@@ -1522,6 +1487,55 @@ clipboard_data_in(struct stream *s, int chan_id, int chan_flags, int length,
     }
 
     XFlush(g_display);
+    return rv;
+}
+
+/*****************************************************************************/
+int
+clipboard_data_in(struct stream *s,
+                  struct vc_dechunker *dc,
+                  int chan_id, int chan_flags, int total_length)
+{
+    int rv;
+    enum vc_dechunker_status dechunker_status;
+    struct stream *dc_s;
+    if (!g_clip_up)
+    {
+        LOG_DEVEL(LOG_LEVEL_ERROR, "aborting clipboard_data_in - clipboard has not "
+                  "been initialized");
+        /* we return 0 here to indicate no protocol problem occurred */
+        return 0;
+    }
+
+    dechunker_status = vc_dechunker_process_chunk(dc, s, chan_flags,
+                       total_length);
+
+    switch (dechunker_status)
+    {
+        case E_VC_INLINE_CHUNK:
+            rv = process_clipboard_pdu(s);
+            break;
+
+        case E_VC_IN_PROGRESS:
+            return 0;
+            break;
+
+        case E_VC_READY:
+            dc_s = vc_dechunker_get_stream(dc);
+            rv = process_clipboard_pdu(dc_s);
+            free_stream(dc_s);
+            break;
+
+        case E_VC_ERROR:
+            // Error has been logged
+            return 1;
+
+        default:
+            LOG(LOG_LEVEL_ERROR, "Dechunker returned unknown error %d",
+                (int)dechunker_status);
+            rv = 1;
+    }
+
     return rv;
 }
 
