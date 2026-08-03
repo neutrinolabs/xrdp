@@ -1311,6 +1311,10 @@ process_sound_data_pdu(struct stream *s)
 {
     int code;
     int size;
+    if (!s_check_rem_and_log(s, 4, "Reading sound data PDU"))
+    {
+        return 1;
+    }
     in_uint8(s, code);
     in_uint8s(s, 1);
     in_uint16_le(s, size);
