@@ -428,6 +428,14 @@ process_message_channel_setup(struct stream *s)
 
         if (g_strcasecmp(ci->name, CLIPRDR_SVC_CHANNEL_NAME) == 0)
         {
+            ci->dc = vc_dechunker_init(CLIPRDR_SVC_CHANNEL_NAME,
+                                       CHANNEL_CHUNK_LENGTH);
+            if (ci->dc == NULL)
+            {
+                LOG(LOG_LEVEL_WARNING,
+                    "No memory for dechunker for " CLIPRDR_SVC_CHANNEL_NAME);
+                return 1;
+            }
             g_cliprdr_index = g_num_chan_items;
             g_cliprdr_chan_id = ci->id;
         }
@@ -528,7 +536,9 @@ process_message_channel_data(struct stream *s)
     {
         if (chan_id == g_cliprdr_chan_id)
         {
-            rv = clipboard_data_in(s, chan_id, chan_flags, length, total_length);
+            rv = clipboard_data_in(s,
+                                   g_chan_items[g_cliprdr_index].dc,
+                                   chan_id, chan_flags, total_length);
         }
         else if (chan_id == g_rdpsnd_chan_id)
         {
