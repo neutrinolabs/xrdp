@@ -29,6 +29,7 @@
 
 #include "sound.h"
 #include "thread_calls.h"
+#include "dechunker.h"
 #include "defines.h"
 #include "fifo.h"
 #include "xrdp_constants.h"
@@ -81,7 +82,6 @@ static int    g_best_time_diff = 0;
 
 
 static struct stream *g_stream_inp = NULL;
-static struct stream *g_stream_incoming_packet = NULL;
 
 #define MAX_BBUF_SIZE (1024 * 16)
 static char g_buffer[MAX_BBUF_SIZE];
@@ -1225,8 +1225,6 @@ sound_init(void)
 {
     LOG_DEVEL(LOG_LEVEL_INFO, "sound_init:");
 
-    g_stream_incoming_packet = NULL;
-
     /* init sound output */
     sound_send_server_output_formats();
     sound_start_sink_listener();
@@ -1308,37 +1306,27 @@ sound_deinit(void)
 /*****************************************************************************/
 
 /* data in from client ( client -> xrdp -> chansrv ) */
-
-int
-sound_data_in(struct stream *s, int chan_id, int chan_flags, int length,
-              int total_length)
+static int
+process_sound_data_pdu(struct stream *s)
 {
     int code;
     int size;
-    int ok_to_free = 1;
-
-    if (!read_entire_packet(s, &g_stream_incoming_packet, chan_flags,
-                            length, total_length))
-    {
-        return 0;
-    }
-
-    in_uint8(g_stream_incoming_packet, code);
-    in_uint8s(g_stream_incoming_packet, 1);
-    in_uint16_le(g_stream_incoming_packet, size);
+    in_uint8(s, code);
+    in_uint8s(s, 1);
+    in_uint16_le(s, size);
 
     switch (code)
     {
         case SNDC_WAVECONFIRM:
-            sound_process_wave_confirm(g_stream_incoming_packet, size);
+            sound_process_wave_confirm(s, size);
             break;
 
         case SNDC_TRAINING:
-            sound_process_training(g_stream_incoming_packet, size);
+            sound_process_training(s, size);
             break;
 
         case SNDC_FORMATS:
-            sound_process_output_formats(g_stream_incoming_packet, size);
+            sound_process_output_formats(s, size);
             break;
 
         default:
@@ -1346,13 +1334,50 @@ sound_data_in(struct stream *s, int chan_id, int chan_flags, int length,
             break;
     }
 
-    if (ok_to_free && g_stream_incoming_packet)
+    return 0;
+}
+
+/*****************************************************************************/
+
+/* data in from client ( client -> xrdp -> chansrv ) */
+int
+sound_data_in(struct stream *s,
+              struct vc_dechunker *dc,
+              int chan_id, int chan_flags,
+              int total_length)
+{
+    int rv;
+    enum vc_dechunker_status dechunker_status;
+    struct stream *dc_s;
+    dechunker_status = vc_dechunker_process_chunk(
+                           dc, s, chan_flags, total_length);
+    switch (dechunker_status)
     {
-        xstream_free(g_stream_incoming_packet);
-        g_stream_incoming_packet = NULL;
+        case E_VC_INLINE_CHUNK:
+            rv = process_sound_data_pdu(s);
+            break;
+
+        case E_VC_IN_PROGRESS:
+            return 0;
+            break;
+
+        case E_VC_READY:
+            dc_s = vc_dechunker_get_stream(dc);
+            rv = process_sound_data_pdu(dc_s);
+            free_stream(dc_s);
+            break;
+
+        case E_VC_ERROR:
+            // Error has been logged
+            return 1;
+
+        default:
+            LOG(LOG_LEVEL_ERROR, "Dechunker returned unknown error %d",
+                (int)dechunker_status);
+            rv = 1;
     }
 
-    return 0;
+    return rv;
 }
 
 /*****************************************************************************/

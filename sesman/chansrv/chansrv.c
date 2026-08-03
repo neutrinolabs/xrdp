@@ -433,6 +433,14 @@ process_message_channel_setup(struct stream *s)
         }
         else if (g_strcasecmp(ci->name, RDPSND_SVC_CHANNEL_NAME) == 0)
         {
+            ci->dc = vc_dechunker_init(RDPSND_SVC_CHANNEL_NAME,
+                                       CHANNEL_CHUNK_LENGTH);
+            if (ci->dc == NULL)
+            {
+                LOG(LOG_LEVEL_WARNING,
+                    "No memory for dechunker for " RDPSND_SVC_CHANNEL_NAME);
+                return 1;
+            }
             g_rdpsnd_index = g_num_chan_items;
             g_rdpsnd_chan_id = ci->id;
         }
@@ -524,7 +532,9 @@ process_message_channel_data(struct stream *s)
         }
         else if (chan_id == g_rdpsnd_chan_id)
         {
-            rv = sound_data_in(s, chan_id, chan_flags, length, total_length);
+            rv = sound_data_in(s,
+                               g_chan_items[g_rdpsnd_index].dc,
+                               chan_id, chan_flags, total_length);
         }
         else if (chan_id == g_rdpdr_chan_id)
         {
