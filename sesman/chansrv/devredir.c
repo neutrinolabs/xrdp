@@ -48,6 +48,7 @@
 #include <string.h>
 
 #include "arch.h"
+#include "dechunker.h"
 #include "parse.h"
 #include "os_calls.h"
 #include "string_calls.h"
@@ -308,53 +309,21 @@ LinuxToWindowsFilePerm(tui32 lperm)
  * @return 0 on success, -1 on failure
  *****************************************************************************/
 
-int
-devredir_data_in(struct stream *s, int chan_id, int chan_flags, int length,
-                 int total_length)
+static int
+process_devredir_pdu(struct stream *s)
 {
-    struct stream *ls;
     tui16          comp_type;
     tui16          pktID;
     tui16          minor_ver;
     int            rv = 0;
 
-    /*
-     * handle packet fragmentation
-     */
-    if ((chan_flags & 3) == 3)
-    {
-        /* all data contained in one packet */
-        ls = s;
-    }
-    else
-    {
-        /* is this is the first packet? */
-        if (chan_flags & 1)
-        {
-            xstream_new(g_input_stream, total_length);
-        }
-
-        xstream_copyin(g_input_stream, s->p, length);
-
-        /* in last packet, chan_flags & 0x02 will be true */
-        if ((chan_flags & 2) == 0)
-        {
-            return 0;
-        }
-
-        s_mark_end(g_input_stream);
-        g_input_stream->p = g_input_stream->data;
-        ls = g_input_stream;
-    }
-
     /* read header from incoming data */
-    if (!s_check_rem_and_log(ls, 4, "Parsing [MS-RDPEFS] RDPDR_HEADER"))
+    if (!s_check_rem_and_log(s, 4, "Parsing [MS-RDPEFS] RDPDR_HEADER"))
     {
-        rv = -1;
-        goto done;
+        return -1;
     }
-    xstream_rd_u16_le(ls, comp_type);
-    xstream_rd_u16_le(ls, pktID);
+    xstream_rd_u16_le(s, comp_type);
+    xstream_rd_u16_le(s, pktID);
 
     /* for now we only handle core type, not printers */
     if (comp_type != RDPDR_CTYP_CORE)
@@ -362,23 +331,22 @@ devredir_data_in(struct stream *s, int chan_id, int chan_flags, int length,
         LOG_DEVEL(LOG_LEVEL_ERROR, "invalid component type in response; expected 0x%x got 0x%x",
                   RDPDR_CTYP_CORE, comp_type);
 
-        rv = -1;
-        goto done;
+        return -1;
     }
 
     /* figure out what kind of response we have gotten */
     switch (pktID)
     {
         case PAKID_CORE_CLIENTID_CONFIRM:
-            if (!s_check_rem_and_log(ls, 6, "Parsing [MS-RDPEFS] DR_CORE_CLIENT_ANNOUNCE_RSP"))
+            if (!s_check_rem_and_log(s, 6, "Parsing [MS-RDPEFS] DR_CORE_CLIENT_ANNOUNCE_RSP"))
             {
                 rv = -1;
             }
             else
             {
-                xstream_seek(ls, 2);  /* major version, we ignore it */
-                xstream_rd_u16_le(ls, minor_ver);
-                xstream_rd_u32_le(ls, g_clientID);
+                xstream_seek(s, 2);  /* major version, we ignore it */
+                xstream_rd_u16_le(s, minor_ver);
+                xstream_rd_u32_le(s, g_clientID);
 
                 g_client_rdp_version = minor_ver;
 
@@ -414,7 +382,7 @@ devredir_data_in(struct stream *s, int chan_id, int chan_flags, int length,
             break;
 
         case PAKID_CORE_CLIENT_CAPABILITY:
-            rv = devredir_proc_client_core_cap_resp(ls);
+            rv = devredir_proc_client_core_cap_resp(s);
             if (rv == 0)
             {
                 if ((g_ccap.extended_pdu & RDPDR_USER_LOGGEDON_PDU) != 0)
@@ -431,15 +399,15 @@ devredir_data_in(struct stream *s, int chan_id, int chan_flags, int length,
             break;
 
         case PAKID_CORE_DEVICELIST_ANNOUNCE:
-            rv = devredir_proc_client_devlist_announce_req(ls);
+            rv = devredir_proc_client_devlist_announce_req(s);
             break;
 
         case PAKID_CORE_DEVICELIST_REMOVE:
-            rv = devredir_proc_client_devlist_remove_req(ls);
+            rv = devredir_proc_client_devlist_remove_req(s);
             break;
 
         case PAKID_CORE_DEVICE_IOCOMPLETION:
-            rv = devredir_proc_device_iocompletion(ls);
+            rv = devredir_proc_device_iocompletion(s);
             break;
 
         default:
@@ -447,12 +415,50 @@ devredir_data_in(struct stream *s, int chan_id, int chan_flags, int length,
             break;
     }
 
-done:
+    return rv;
+}
 
-    if (g_input_stream)
+/**
+ * @brief process incoming data
+ *
+ * @return 0 on success, -1 on failure
+ *****************************************************************************/
+
+int
+devredir_data_in(struct stream *s,
+                 struct vc_dechunker *dc,
+                 int chan_id, int chan_flags,
+                 int total_length)
+{
+    int rv;
+    enum vc_dechunker_status dechunker_status;
+    struct stream *dc_s;
+    dechunker_status = vc_dechunker_process_chunk(
+                           dc, s, chan_flags, total_length);
+    switch (dechunker_status)
     {
-        xstream_free(g_input_stream);
-        g_input_stream = NULL;
+        case E_VC_INLINE_CHUNK:
+            rv = process_devredir_pdu(s);
+            break;
+
+        case E_VC_IN_PROGRESS:
+            return 0;
+            break;
+
+        case E_VC_READY:
+            dc_s = vc_dechunker_get_stream(dc);
+            rv = process_devredir_pdu(dc_s);
+            free_stream(dc_s);
+            break;
+
+        case E_VC_ERROR:
+            // Error has been logged
+            return 1;
+
+        default:
+            LOG(LOG_LEVEL_ERROR, "Dechunker returned unknown error %d",
+                (int)dechunker_status);
+            rv = 1;
     }
 
     return rv;
