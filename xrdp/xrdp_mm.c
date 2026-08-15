@@ -1704,14 +1704,33 @@ dynamic_monitor_data(intptr_t id, int chan_id, struct stream *s)
         return error;
     }
 
+    if (!s_check_rem_and_log(s, 4 + 4,
+                             "Parsing DISPLAYCONTROL_HEADER"))
+    {
+        return 1;
+    }
     in_uint32_le(s, msg_type);
     in_uint32_le(s, msg_length);
     LOG_DEVEL(LOG_LEVEL_DEBUG,
               "dynamic_monitor_data: msg_type %d msg_length %d",
               msg_type, msg_length);
 
-    if (msg_type != DISPLAYCONTROL_PDU_TYPE_MONITOR_LAYOUT
-            && msg_length >= 0)
+    // [MS-RDPEDISP] 2.2.1.1 msg_length is the length of the PDU including
+    // the 8 byte header. It cannot be less than 8 bytes, or extend past
+    // the end of the PDU. We'll correct for the header size and check it.
+    msg_length = (msg_length >= 8) ? msg_length - 8 : -1;
+
+    if (msg_length < 0 || msg_length > s_rem(s))
+    {
+        LOG(LOG_LEVEL_ERROR, "Bad length for DISPLAYCONTROL_HEADER");
+        return 1;
+    }
+
+    // Fold the length into the stream, so we can use standard facilities for
+    // checking the PDU fields are present.
+    s->end = s->p + msg_length;
+
+    if (msg_type != DISPLAYCONTROL_PDU_TYPE_MONITOR_LAYOUT)
     {
         // Unsupported message types
         switch (msg_type)
@@ -1729,6 +1748,11 @@ dynamic_monitor_data(intptr_t id, int chan_id, struct stream *s)
                 break;
         }
         return 0;
+    }
+    if (!s_check_rem_and_log(s, 4,
+                             "Parsing DISPLAYCONTROL_MONITOR_LAYOUT_PDU"))
+    {
+        return 1;
     }
     in_uint32_le(s, monitor_layout_size);
     if (monitor_layout_size != 40)
