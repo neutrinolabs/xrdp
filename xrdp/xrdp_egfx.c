@@ -870,22 +870,27 @@ xrdp_egfx_process(struct xrdp_egfx *egfx, struct stream *s)
     error = 0;
     while (s_check_rem(s, 8))
     {
-        holdp = s->p;
-        holdend = s->end;
+        // Read the RDPGFX_HEADER
         in_uint16_le(s, cmdId);
         in_uint16_le(s, flags);
         in_uint32_le(s, pduLength);
-        s->end = holdp + pduLength;
         LOG(LOG_LEVEL_TRACE, "xrdp_egfx_process: cmdId 0x%x flags %d"
             " pduLength %d", cmdId, flags, pduLength);
-        if (pduLength < 8)
+        // Correct the pduLength field for the size of the header,
+        // keeping the value +ve.
+        pduLength = (pduLength < 8) ? INT_MAX : pduLength - 8;
+
+        // Check the passed length is within the overall stream
+        if (!s_check_rem(s, pduLength))
         {
             return 1;
         }
-        if (!s_check_rem(s, pduLength - 8))
-        {
-            return 1;
-        }
+        // Save s->p and s>end for the next message, and temporarily
+        // restrict s->end to the end of this message.
+        holdp = s->p + pduLength;
+        holdend = s->end;
+        s->end = holdp;
+
         switch (cmdId)
         {
             case XR_RDPGFX_CMDID_FRAMEACKNOWLEDGE:
@@ -914,7 +919,8 @@ xrdp_egfx_process(struct xrdp_egfx *egfx, struct stream *s)
             LOG(LOG_LEVEL_DEBUG, "xrdp_egfx_process: error %d", error);
             return error;
         }
-        s->p = holdp + pduLength;
+        // Move the stream past the processed message
+        s->p = holdp;
         s->end = holdend;
     }
     return error;
