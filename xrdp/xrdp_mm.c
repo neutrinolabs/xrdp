@@ -2173,7 +2173,7 @@ xrdp_mm_drdynvc_open_response(struct xrdp_process *id, int chan_id,
     struct trans *trans;
     struct stream *s;
     struct xrdp_wm *wm;
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "xrdp_mm_drdynvc_open_response: "
               " chan_id %d creation_status %d",
@@ -2204,7 +2204,7 @@ xrdp_mm_drdynvc_close_response(struct xrdp_process *id, int chan_id)
     struct trans *trans;
     struct stream *s;
     struct xrdp_wm *wm;
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
 
     wm = id->wm;
     trans = wm->mm->chan_trans;
@@ -2232,7 +2232,7 @@ xrdp_mm_drdynvc_data_first(struct xrdp_process *id, int chan_id,
     struct trans *trans;
     struct stream *out_s;
     struct xrdp_wm *wm;
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
     int bytes = s_rem(s);
 
     // Size of PDU sent to chansrv
@@ -2265,7 +2265,7 @@ xrdp_mm_drdynvc_data(struct xrdp_process *id, int chan_id, struct stream *s)
     struct trans *trans;
     struct stream *out_s;
     struct xrdp_wm *wm;
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
     int bytes = s_rem(s);
 
     // Size of PDU sent to chansrv
@@ -2299,7 +2299,7 @@ xrdp_mm_trans_process_drdynvc_channel_open(struct xrdp_mm *self,
     int flags;
     int error;
     int chan_id;
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
     char name[1024 + 1];
     struct xrdp_drdynvc_procs procs;
 
@@ -2324,9 +2324,9 @@ xrdp_mm_trans_process_drdynvc_channel_open(struct xrdp_mm *self,
     }
     in_uint32_le(s, flags);
     in_uint32_le(s, chansrv_chan_id);
-    if (chansrv_chan_id < 0 || chansrv_chan_id > 255)
+    if (chansrv_chan_id >= DRDYNVC_CHANNEL_COUNT)
     {
-        LOG(LOG_LEVEL_ERROR, "Attempting to open invalid chansrv channel %d",
+        LOG(LOG_LEVEL_ERROR, "Attempting to open invalid chansrv channel %u",
             chansrv_chan_id);
         return 1;
     }
@@ -2363,7 +2363,7 @@ static int
 xrdp_mm_trans_process_drdynvc_channel_close(struct xrdp_mm *self,
         struct stream *s)
 {
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
     int chan_id;
     int error;
 
@@ -2372,9 +2372,9 @@ xrdp_mm_trans_process_drdynvc_channel_close(struct xrdp_mm *self,
         return 1;
     }
     in_uint32_le(s, chansrv_chan_id);
-    if (chansrv_chan_id < 0 || chansrv_chan_id > 255)
+    if (chansrv_chan_id >= DRDYNVC_CHANNEL_COUNT)
     {
-        LOG(LOG_LEVEL_ERROR, "Attempting to close invalid chansrv channel %d",
+        LOG(LOG_LEVEL_ERROR, "Attempting to close invalid chansrv channel %u",
             chansrv_chan_id);
         return 1;
     }
@@ -2394,7 +2394,7 @@ static int
 xrdp_mm_trans_process_drdynvc_data_first(struct xrdp_mm *self,
         struct stream *s)
 {
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
     int chan_id;
     int error;
     int data_bytes;
@@ -2406,6 +2406,13 @@ xrdp_mm_trans_process_drdynvc_data_first(struct xrdp_mm *self,
         return 1;
     }
     in_uint32_le(s, chansrv_chan_id);
+    if (chansrv_chan_id >= DRDYNVC_CHANNEL_COUNT)
+    {
+        LOG(LOG_LEVEL_ERROR,
+            "Attempting to send to invalid chansrv channel %u",
+            chansrv_chan_id);
+        return 1;
+    }
     in_uint32_le(s, data_bytes);
     in_uint32_le(s, total_bytes);
     if ((!s_check_rem(s, data_bytes)))
@@ -2429,7 +2436,7 @@ static int
 xrdp_mm_trans_process_drdynvc_data(struct xrdp_mm *self,
                                    struct stream *s)
 {
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
     int chan_id;
     int error;
     int data_bytes;
@@ -2440,6 +2447,13 @@ xrdp_mm_trans_process_drdynvc_data(struct xrdp_mm *self,
         return 1;
     }
     in_uint32_le(s, chansrv_chan_id);
+    if (chansrv_chan_id >= DRDYNVC_CHANNEL_COUNT)
+    {
+        LOG(LOG_LEVEL_ERROR,
+            "Attempting to send to invalid chansrv channel %u",
+            chansrv_chan_id);
+        return 1;
+    }
     in_uint32_le(s, data_bytes);
     if ((!s_check_rem(s, data_bytes)))
     {
