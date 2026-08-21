@@ -794,7 +794,7 @@ xrdp_egfx_process_capsadvertise(struct xrdp_egfx *egfx, struct stream *s)
     int capsSetCount;
     int caps_count;
     int version;
-    int capsDataLength;
+    uint32_t capsDataLength; // unsigned to avoid negative value injection
     int flags;
     char *holdp;
     int *versions;
