@@ -704,6 +704,10 @@ xrdp_channel_process_drdynvc(struct xrdp_channel *self,
         LOG(LOG_LEVEL_ERROR, "BUG: ls must not be NULL");
         return 1;
     }
+    if (!s_check_rem_and_log(ls, 1, "Parsing [MS-RDPEDYC] Cmd byte"))
+    {
+        return 1;
+    }
     in_uint8(ls, cmd); /* cbId (low 2 bits), Sp (2 bits), Cmd (hi 4 bits) */
     LOG_DEVEL(LOG_LEVEL_TRACE, "Received header [MS-RDPEDYC] "
               "cbId %d, Sp %d, Cmd 0x%2.2x",
