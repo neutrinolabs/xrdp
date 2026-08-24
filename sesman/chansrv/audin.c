@@ -84,9 +84,8 @@ static struct xr_wave_format_ex *g_server_formats[] =
 };
 
 static struct xr_wave_format_ex *g_client_formats = NULL;
-static uint32_t g_num_client_formats = 0;
-
-static int g_current_format = 0; /* index in g_client_formats */
+static unsigned int g_num_client_formats = 0;
+static unsigned int g_current_format = 0; /* index in g_client_formats */
 
 /*****************************************************************************/
 
@@ -197,7 +196,7 @@ audin_send_open(int chan_id)
     int error = 1;
     int bytes;
     struct stream *s;
-    if (g_client_formats != NULL)
+    if (g_client_formats != NULL && g_current_format < g_num_client_formats)
     {
         struct xr_wave_format_ex *wf = &g_client_formats[g_current_format];
 
@@ -384,16 +383,26 @@ audin_process_data(int chan_id, struct stream *s)
 static int
 audin_process_format_change(int chan_id, struct stream *s)
 {
+    int error = 1;
     LOG_DEVEL(LOG_LEVEL_INFO, "audin_process_format_change:");
     if (!s_check_rem(s, 4))
     {
         LOG_DEVEL(LOG_LEVEL_ERROR, "audin_process_format_change: parse error");
-        return 1;
     }
-    in_uint32_le(s, g_current_format);
-    LOG_DEVEL(LOG_LEVEL_INFO, "audin_process_format_change: g_current_format %d",
-              g_current_format);
-    return 0;
+    else
+    {
+        unsigned int format;
+        in_uint32_le(s, format);
+        if (format < g_num_client_formats)
+        {
+            g_current_format = format;
+            LOG_DEVEL(LOG_LEVEL_INFO,
+                      "audin_process_format_change: g_current_format %d",
+                      g_current_format);
+            error = 0;
+        }
+    }
+    return error;
 }
 
 /*****************************************************************************/
