@@ -1084,10 +1084,11 @@ static int
 process_message(void)
 {
     struct stream *s = (struct stream *)NULL;
-    int size = 0;
+    unsigned int size = 0;
     int id = 0;
     int rv = 0;
-    char *next_msg = (char *)NULL;
+    char *next_msg;
+    char *pdu_end;
 
     if (g_con_trans == 0)
     {
@@ -1101,14 +1102,22 @@ process_message(void)
         return 1;
     }
 
-    rv = 0;
+    pdu_end = s->end;
 
     while (s_check_rem(s, 8))
     {
-        next_msg = s->p;
         in_uint32_le(s, id);
         in_uint32_le(s, size);
-        next_msg += size;
+        // Temporarily set the stream end to the end of the
+        // message so the usual stream length checks can
+        // be applied.
+        size -= 8; // Correct for header. Wraparound if size < 8
+        if (!s_check_rem(s, size))
+        {
+            return 1;
+        }
+        s->end = s->p + size;
+        next_msg = s->end;
 
         switch (id)
         {
@@ -1160,7 +1169,9 @@ process_message(void)
             rv = 0;
         }
 
+        // Set up to read the next message from the stream
         s->p = next_msg;
+        s->end = pdu_end;
     }
 
     return rv;
