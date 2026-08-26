@@ -2833,8 +2833,8 @@ xrdp_mm_process_channel_data(struct xrdp_mm *self, tbus param1, tbus param2,
             return 1;
         }
 
-        // Size of PDU sent to chansrv
-        int pdu_size = 8 + 8 + 2 + 2 + 2 + 4 + length;
+        // Size of PDU sent to chansrv (process_message_channel_data())
+        int pdu_size = 8 + 8 + 2 + 2 + 4 + length;
 
         struct stream *s = trans_get_out_s(self->chan_trans, pdu_size);
         if (s != 0)
@@ -2845,8 +2845,8 @@ xrdp_mm_process_channel_data(struct xrdp_mm *self, tbus param1, tbus param2,
             out_uint32_le(s, pdu_size - 8);
             out_uint16_le(s, id);
             out_uint16_le(s, flags);
-            out_uint16_le(s, length);
             out_uint32_le(s, total_length);
+            // Caller works out 'length' value from incoming stream length
             out_uint8a(s, data, length);
             s_mark_end(s);
             rv = trans_force_write(self->chan_trans);

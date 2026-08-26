@@ -389,8 +389,9 @@ sound_process_output_format(int aindex, int wFormatTag, int nChannels,
     0020 10 b1 02 00 04 00 10 00 00 00
 */
 
+// Parse CLIENT_AUDIO_VERSION_AND_FORMATS ([MS-RDPEA] 2.2.2.2)
 static int
-sound_process_output_formats(struct stream *s, int size)
+sound_process_output_formats(struct stream *s)
 {
     int num_formats;
     int index;
@@ -403,19 +404,25 @@ sound_process_output_formats(struct stream *s, int size)
     int cbSize;
     char *data;
 
-    if (size < 16)
+    // Check we've got the 5 32-bits words up to the start of the
+    // sndFormats
+    if (!s_check_rem(s, 20))
     {
         return 1;
     }
 
     in_uint8s(s, 14);
-    in_uint16_le(s, num_formats);
+    in_uint16_le(s, num_formats); // wNumberOfFormats
     in_uint8s(s, 4);
 
     if (num_formats > 0)
     {
         for (index = 0; index < num_formats; index++)
         {
+            if (!s_check_rem_and_log(s, 18, "Reading AUDIO_FORMAT"))
+            {
+                return 1;
+            }
             in_uint16_le(s, wFormatTag);
             in_uint16_le(s, nChannels);
             in_uint32_le(s, nSamplesPerSec);
@@ -986,7 +993,7 @@ sound_send_close(void)
 /*****************************************************************************/
 /* from client */
 static int
-sound_process_training(struct stream *s, int size)
+sound_process_training(struct stream *s)
 {
     int time_diff;
 
@@ -998,7 +1005,7 @@ sound_process_training(struct stream *s, int size)
 /*****************************************************************************/
 /* from client */
 static int
-sound_process_wave_confirm(struct stream *s, int size)
+sound_process_wave_confirm(struct stream *s)
 {
     int wTimeStamp;
     int cConfirmedBlockNo;
@@ -1310,31 +1317,47 @@ static int
 process_sound_data_pdu(struct stream *s)
 {
     int code;
-    int size;
+    int body_size;
     if (!s_check_rem_and_log(s, 4, "Reading sound data PDU"))
     {
         return 1;
     }
+    // Read RDPSND PDU Header (SNDPROLOG) [MS-RDPEA] 2.2.1
     in_uint8(s, code);
     in_uint8s(s, 1);
-    in_uint16_le(s, size);
+    in_uint16_le(s, body_size);
 
+    // [MS-RDPEA] 2.2.1: The body_size is the size of the data following
+    // the header, unless the code is SNDC_WAVE. We won't be receiving
+    // SNDC_WAVE, but we'll apply the check anyway
+    if (code != SNDC_WAVE)
+    {
+        if (!s_check_rem_and_log(s, body_size, "Parsing SNDPROLOG bodySize"))
+        {
+            return 1;
+        }
+
+        // Fold the body_size into the stream for ease of checking limits
+        s->end = s->p + body_size;
+    }
     switch (code)
     {
         case SNDC_WAVECONFIRM:
-            sound_process_wave_confirm(s, size);
+            sound_process_wave_confirm(s);
             break;
 
         case SNDC_TRAINING:
-            sound_process_training(s, size);
+            sound_process_training(s);
             break;
 
         case SNDC_FORMATS:
-            sound_process_output_formats(s, size);
+            sound_process_output_formats(s);
             break;
 
         default:
-            LOG_DEVEL(LOG_LEVEL_ERROR, "sound_data_in: unknown code %d size %d", code, size);
+            LOG_DEVEL(LOG_LEVEL_ERROR,
+                      "process_sound_data_pdu: unknown code %d size %d",
+                      code, body_size);
             break;
     }
 
