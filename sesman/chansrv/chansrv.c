@@ -521,7 +521,6 @@ process_message_channel_data(struct stream *s)
     int chan_id;
     int chan_flags;
     int rv;
-    int length;
     int total_length;
     int index;
     int found;
@@ -529,9 +528,10 @@ process_message_channel_data(struct stream *s)
     struct trans *ltran;
     struct xrdp_api_data *api_data;
 
+    // See xrdp_mm_process_channel_data() for the sender
     in_uint16_le(s, chan_id);
     in_uint16_le(s, chan_flags);
-    in_uint16_le(s, length);
+    //in_uint16_le(s, length); // No longer sent - use s_rem(s)
     in_uint32_le(s, total_length);
     LOG_DEVEL(LOG_LEVEL_DEBUG, "process_message_channel_data: chan_id %d "
               "chan_flags %d", chan_id, chan_flags);
@@ -559,7 +559,7 @@ process_message_channel_data(struct stream *s)
         }
         else if (chan_id == g_rail_chan_id)
         {
-            rv = rail_data_in(s, chan_id, chan_flags, length, total_length);
+            rv = rail_data_in(s, chan_id, chan_flags, s_rem(s), total_length);
         }
         else
         {
@@ -580,7 +580,7 @@ process_message_channel_data(struct stream *s)
                             {
                                 init_stream(ls, total_length);
                             }
-                            out_uint8a(ls, s->p, length);
+                            out_uint8a(ls, s->p, s_rem(s));
                             if (chan_flags & 2) /* last */
                             {
                                 s_mark_end(ls);
