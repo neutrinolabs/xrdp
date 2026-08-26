@@ -433,6 +433,10 @@ sound_process_output_formats(struct stream *s)
             in_uint16_le(s, nBlockAlign);
             in_uint16_le(s, wBitsPerSample);
             in_uint16_le(s, cbSize);
+            if (!s_check_rem_and_log(s, cbSize, "Reading AUDIO_FORMAT data"))
+            {
+                return 1;
+            }
             in_uint8p(s, data, cbSize);
             sound_process_output_format(index, wFormatTag, nChannels, nSamplesPerSec,
                                         nAvgBytesPerSec, nBlockAlign, wBitsPerSample,
