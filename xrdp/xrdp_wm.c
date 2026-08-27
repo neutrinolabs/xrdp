@@ -299,6 +299,11 @@ xrdp_wm_pointer(struct xrdp_wm *self, char *data, char *mask, int x, int y,
     int bytes;
     struct xrdp_pointer_item *pointer_item;
 
+    if (width <= 0 || width > 96 || height <= 0 || height > 96)
+    {
+        LOG(LOG_LEVEL_ERROR, "Bad pointer size (%dx%d)", width, height);
+        return 1;
+    }
     if (bpp == 0)
     {
         bpp = 24;
