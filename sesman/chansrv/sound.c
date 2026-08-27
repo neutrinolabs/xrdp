@@ -1019,6 +1019,10 @@ sound_process_wave_confirm(struct stream *s)
     int acc;
 
     time = g_time3();
+    if (!s_check_rem_and_log(s, 3, "Parsing SNDWAV_CONFIRM"))
+    {
+        return 1;
+    }
     in_uint16_le(s, wTimeStamp);
     in_uint8(s, cConfirmedBlockNo);
     time_diff = time - g_sent_time[cConfirmedBlockNo & 0xff];
