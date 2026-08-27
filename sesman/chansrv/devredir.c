@@ -1035,16 +1035,16 @@ devredir_proc_client_devlist_remove_req(struct stream *s)
         return -1;
     }
     xstream_rd_u32_le(s, device_count);
-    if (!s_check_rem_and_log(s, 4 * device_count,
-                             "Parsing [MS-RDPEFS] DR_DEVICELIST_REMOVE list"))
-    {
-        return -1;
-    }
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "num of devices removed: %d", device_count);
     {
         for (i = 0; i < device_count; i++)
         {
+            if (!s_check_rem_and_log(s, 4, "Parsing [MS-RDPEFS] "
+                                     "DR_DEVICELIST_REMOVE list"))
+            {
+                return -1;
+            }
             xstream_rd_u32_le(s, device_id);
             xfuse_delete_share(device_id);
         }
