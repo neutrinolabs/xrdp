@@ -109,6 +109,7 @@ struct xrdp_api_data
 {
     int chan_flags;
     int chan_id;
+    struct vc_dechunker *vc_dc;  // Used for static channel connections
 };
 
 // Session state passed to xrdpapi
@@ -509,6 +510,58 @@ process_message_channel_setup(struct stream *s)
 }
 
 /*****************************************************************************/
+/**
+ * Writes data to a static virtual channel which has been opened in xrdpapi
+ * @param s Stream containing channel data
+ * @param t Target transport
+ * @param dc Dechunker for channel
+ * @param chan_flags Channel flags
+ * @param total_length Total length of PDU
+ * @return status
+ */
+static int
+xrdpapi_static_channel_in(struct stream *s,
+                          struct trans *t,
+                          struct vc_dechunker *dc,
+                          int chan_flags,
+                          int total_length)
+
+{
+    int rv;
+    enum vc_dechunker_status dechunker_status;
+    struct stream *dc_s;
+    dechunker_status = vc_dechunker_process_chunk(
+                           dc, s, chan_flags, total_length);
+    switch (dechunker_status)
+    {
+        case E_VC_INLINE_CHUNK:
+            rv = trans_write_copy_s(t, s);
+            break;
+
+        case E_VC_IN_PROGRESS:
+            return 0;
+            break;
+
+        case E_VC_READY:
+            dc_s = vc_dechunker_get_stream(dc);
+            rv = trans_write_copy_s(t, dc_s);
+            free_stream(dc_s);
+            break;
+
+        case E_VC_ERROR:
+            // Error has been logged
+            return 1;
+
+        default:
+            LOG(LOG_LEVEL_ERROR, "Dechunker returned unknown error %d",
+                (int)dechunker_status);
+            rv = 1;
+    }
+
+    return rv;
+}
+
+/*****************************************************************************/
 /* returns error */
 static int
 process_message_channel_data(struct stream *s)
@@ -519,7 +572,6 @@ process_message_channel_data(struct stream *s)
     int total_length;
     int index;
     int found;
-    struct stream *ls;
     struct trans *ltran;
     struct xrdp_api_data *api_data;
 
@@ -570,17 +622,10 @@ process_message_channel_data(struct stream *s)
                         if (api_data->chan_id == chan_id)
                         {
                             found = 1;
-                            ls = ltran->out_s;
-                            if (chan_flags & 1) /* first */
-                            {
-                                init_stream(ls, total_length);
-                            }
-                            out_uint8a(ls, s->p, s_rem(s));
-                            if (chan_flags & 2) /* last */
-                            {
-                                s_mark_end(ls);
-                                rv = trans_write_copy(ltran);
-                            }
+                            rv = xrdpapi_static_channel_in(s, ltran,
+                                                           api_data->vc_dc,
+                                                           chan_flags,
+                                                           total_length);
                             break;
                         }
                     }
@@ -1262,7 +1307,14 @@ handle_xrdpapi_connection_request(struct trans *trans)
                                  connect_data.name) == 0)
                 {
                     ad->chan_id = g_chan_items[index].id;
-                    rv = 0;
+                    // Create a dechunker for the static virtual channel
+                    ad->vc_dc = vc_dechunker_init(connect_data.name,
+                                                  CHANNEL_CHUNK_LENGTH);
+                    if (ad->vc_dc != NULL)
+                    {
+                        // Error is logged if we don't get here
+                        rv = 0;
+                    }
                     break;
                 }
             }
@@ -1557,6 +1609,7 @@ api_con_trans_list_check_wait_objs(void)
                         g_drdynvcs[drdynvc_index].xrdp_api_trans = NULL;
                     }
                 }
+                vc_dechunker_free(ad->vc_dc);
                 g_free(ad);
                 trans_delete(ltran);
             }
@@ -1581,7 +1634,13 @@ api_con_trans_list_remove_all(void)
         if (ltran != NULL)
         {
             list_remove_item(g_api_con_trans_list, api_con_index);
-            g_free(ltran->callback_data);
+            struct xrdp_api_data *ad =
+                (struct xrdp_api_data *) (ltran->callback_data);
+            if (ad != NULL)
+            {
+                vc_dechunker_free(ad->vc_dc);
+                g_free(ad);
+            }
             trans_delete(ltran);
         }
     }
