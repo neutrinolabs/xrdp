@@ -2404,9 +2404,18 @@ devredir_proc_cid_lookup(IRP *irp,
         {
             case E_LOOKUP_GET_FH:
                 /* We've been sent the file ID */
-                xstream_rd_u32_le(s_in, irp->FileId);
-                issue_lookup(irp, FileBasicInformation);
-                irp->gen.lookup.state = E_LOOKUP_CHECK_BASIC;
+                if (!s_check_rem(s_in, 4))
+                {
+                    LOG_DEVEL(LOG_LEVEL_ERROR,
+                              "FileId missing from DR_CREATE_RSP");
+                    IoStatus = STATUS_INFO_LENGTH_MISMATCH;
+                }
+                else
+                {
+                    xstream_rd_u32_le(s_in, irp->FileId);
+                    issue_lookup(irp, FileBasicInformation);
+                    irp->gen.lookup.state = E_LOOKUP_CHECK_BASIC;
+                }
                 break;
 
             case E_LOOKUP_CHECK_BASIC:
