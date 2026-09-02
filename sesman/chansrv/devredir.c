@@ -2220,6 +2220,9 @@ static void issue_lookup(IRP *irp, int lookup_type)
 
 /*
  * Parses an incoming FileBasicInformation structure
+ * ([MS-FSCC] 2.4.7 and [MS-RDPEFS] 2.2.3.3.8)
+ *
+ * @pre s_check_rem(s_in, FILE_BASIC_INFORMATION_SIZE) != 0
  *****************************************************************************/
 static void lookup_read_basic_attributes(IRP *irp, struct stream *s_in)
 {
@@ -2408,10 +2411,16 @@ devredir_proc_cid_lookup(IRP *irp,
 
             case E_LOOKUP_CHECK_BASIC:
                 /* Returned length what we expected? */
-                xstream_rd_u32_le(s_in, Length);
-                if (Length != FILE_BASIC_INFORMATION_SIZE)
+                if (s_check_rem(s_in, 4))
                 {
-                    LOG_DEVEL(LOG_LEVEL_ERROR, "Expected FILE_BASIC_INFORMATION length"
+                    xstream_rd_u32_le(s_in, Length);
+                }
+                // Check both the presented length and the actual length
+                if (!s_check_rem(s_in, FILE_BASIC_INFORMATION_SIZE) ||
+                        Length != FILE_BASIC_INFORMATION_SIZE)
+                {
+                    LOG_DEVEL(LOG_LEVEL_ERROR,
+                              "Expected FILE_BASIC_INFORMATION length"
                               "%d, got len=%d",
                               FILE_BASIC_INFORMATION_SIZE, Length);
                     IoStatus = STATUS_INFO_LENGTH_MISMATCH;
