@@ -2492,12 +2492,24 @@ devredir_proc_cid_statfs_resp(IRP *irp,
                               enum NTSTATUS IoStatus)
 {
     struct statvfs fss = {0};
-    tui32 Length;
+    tui32 Length = 0;
     if (IoStatus == STATUS_SUCCESS)
     {
-        xstream_rd_u32_le(s_in, Length);
-        if (Length != FILE_FS_FULL_SIZE_INFORMATION_SIZE)
+        // Can we read the length OK? If not, default it.
+        if (s_check_rem(s_in, 4))
         {
+            xstream_rd_u32_le(s_in, Length);
+        }
+        // The stream must contain enough for the required data element
+        // ([MS-FSCC] 2.5.4). If the previous test failed, this one will too.
+        if (!s_check_rem_and_log(s_in, FILE_FS_FULL_SIZE_INFORMATION_SIZE,
+                                 "Reading FILE_FS_FULL_SIZE_INFORMATION"))
+        {
+            IoStatus = STATUS_INFO_LENGTH_MISMATCH;
+        }
+        else if (Length != FILE_FS_FULL_SIZE_INFORMATION_SIZE)
+        {
+            // Indicated length should match too.
             LOG_DEVEL(LOG_LEVEL_ERROR,
                       "Expected FILE_FS_FULL_SIZE_INFORMATION_SIZE length"
                       " %d, got len=%d",
