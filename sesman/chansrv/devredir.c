@@ -338,7 +338,8 @@ process_devredir_pdu(struct stream *s)
     switch (pktID)
     {
         case PAKID_CORE_CLIENTID_CONFIRM:
-            if (!s_check_rem_and_log(s, 6, "Parsing [MS-RDPEFS] DR_CORE_CLIENT_ANNOUNCE_RSP"))
+            if (!s_check_rem_and_log(s, 2 + 2 + 4, "Parsing [MS-RDPEFS] "
+                                     "DR_CORE_CLIENT_ANNOUNCE_RSP"))
             {
                 rv = -1;
             }
