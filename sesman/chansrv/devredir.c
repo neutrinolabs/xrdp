@@ -2720,7 +2720,7 @@ devredir_proc_cid_setattr(IRP *irp,
 {
 #define TO_SET_BASIC_ATTRS (TO_SET_MODE | \
                             TO_SET_ATIME | TO_SET_MTIME)
-    tui32 Length;
+    tui32 response_longword;
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "entry state is %d", irp->gen.setattr.state);
     if (IoStatus != STATUS_SUCCESS)
@@ -2729,24 +2729,35 @@ devredir_proc_cid_setattr(IRP *irp,
         LOG_DEVEL(LOG_LEVEL_DEBUG, "last setattr returned with IoStatus=0x%08x", IoStatus);
         setattr_done(irp, IoStatus);
     }
+    else if (!s_check_rem(s_in, 4))
+    {
+        // All of our expected replies parse a longword response. Check it's
+        // been provided.
+        LOG(LOG_LEVEL_ERROR,
+            "devredir_proc_cid_setattr: Length response error");
+        IoStatus = STATUS_INFO_LENGTH_MISMATCH;
+        setattr_done(irp, IoStatus);
+    }
     else
     {
+        xstream_rd_u32_le(s_in, response_longword);
         /* Read and validate any data we've got queued up */
         switch (irp->gen.setattr.state)
         {
             case E_SETATTR_GET_FH:
-                /* We've been sent the file ID */
-                xstream_rd_u32_le(s_in, irp->FileId);
+                /* DR_CREATE_RSP ([MS-RDPEFS 2.2.1.5.1 */
+                irp->FileId = response_longword;
                 break;
 
             case E_SETATTR_CHECK_BASIC:
+                /* DR_DRIVE_SET_INFORMATION_RSP ([MS-RDPEFS] 2.2.3.4.9 */
                 /* Returned length what we expected? */
-                xstream_rd_u32_le(s_in, Length);
-                if (Length != FILE_BASIC_INFORMATION_SIZE)
+                if (response_longword != FILE_BASIC_INFORMATION_SIZE)
                 {
-                    LOG_DEVEL(LOG_LEVEL_ERROR, "Expected FILE_BASIC_INFORMATION length"
+                    LOG_DEVEL(LOG_LEVEL_ERROR,
+                              "Expected FILE_BASIC_INFORMATION length"
                               "%d, got len=%d",
-                              FILE_BASIC_INFORMATION_SIZE, Length);
+                              FILE_BASIC_INFORMATION_SIZE, response_longword);
                 }
 
                 /* Clear the basic bits so we don't end up in here again */
@@ -2754,13 +2765,15 @@ devredir_proc_cid_setattr(IRP *irp,
                 break;
 
             case E_SETATTR_CHECK_EOF:
+                /* DR_DRIVE_SET_INFORMATION_RSP ([MS-RDPEFS] 2.2.3.4.9 */
                 /* Returned length what we expected? */
-                xstream_rd_u32_le(s_in, Length);
-                if (Length != FILE_END_OF_FILE_INFORMATION_SIZE)
+                if (response_longword != FILE_END_OF_FILE_INFORMATION_SIZE)
                 {
-                    LOG_DEVEL(LOG_LEVEL_ERROR, "Expected FILE_END_OF_FILE_INFORMATION length"
+                    LOG_DEVEL(LOG_LEVEL_ERROR,
+                              "Expected FILE_END_OF_FILE_INFORMATION length"
                               "%d, got len=%d",
-                              FILE_END_OF_FILE_INFORMATION_SIZE, Length);
+                              FILE_END_OF_FILE_INFORMATION_SIZE,
+                              response_longword);
                 }
 
                 /* Clear the size bits so we don't end up in here again */
