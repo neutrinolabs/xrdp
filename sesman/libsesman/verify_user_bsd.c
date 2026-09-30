@@ -29,6 +29,7 @@
 #endif
 
 #include "arch.h"
+#include "explicit_bzero.h"
 #include "sesman_auth.h"
 
 #define _XOPEN_SOURCE
@@ -93,6 +94,9 @@ auth_userpass(const char *const_user, const char *const_pass,
         status = E_SCP_LOGIN_NOT_AUTHENTICATED;
     }
 
+    // CVE-2026-77592. Remove password from stack frame before returning
+    explicit_bzero(pass, sizeof(pass));
+
     if (errorcode != NULL)
     {
         *errorcode = status;
@@ -148,12 +152,6 @@ auth_check_pwd_chg(const char *user)
 
 int
 auth_change_pwd(const char *user, const char *newpwd)
-{
-    return 0;
-}
-
-int
-auth_stop_session(struct auth_info *auth_info)
 {
     return 0;
 }
