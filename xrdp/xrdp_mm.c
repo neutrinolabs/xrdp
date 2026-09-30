@@ -24,6 +24,7 @@
 #include "xrdp.h"
 #include "log.h"
 #include "string_calls.h"
+#include "explicit_bzero.h"
 #include "guid.h"
 #include "ms-rdpedisp.h"
 #include "ms-rdpbcgr.h"
@@ -188,6 +189,7 @@ xrdp_mm_delete(struct xrdp_mm *self)
     trans_delete(self->sesman_trans);
     self->sesman_trans = 0;
     list_delete(self->login_names);
+    list_erase_strings(self->login_values); // Mat contain sensitive info
     list_delete(self->login_values);
     list_delete(self->resize_queue);
     g_free(self->resize_data);
