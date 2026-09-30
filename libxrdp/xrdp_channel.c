@@ -24,6 +24,7 @@
 
 #include "libxrdp.h"
 #include "dechunker.h"
+#include "explicit_bzero.h"
 #include "string_calls.h"
 #include "xrdp_channel.h"
 
@@ -84,7 +85,7 @@ xrdp_channel_delete(struct xrdp_channel *self)
     {
         dyn_dechunker_free(self->drdynvcs[i].dc);
     }
-    g_memset(self, 0, sizeof(struct xrdp_channel));
+    explicit_bzero(self, sizeof(struct xrdp_channel));
     g_free(self);
 }
 
