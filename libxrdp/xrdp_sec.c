@@ -24,6 +24,7 @@
 
 #include <inttypes.h>
 
+#include "explicit_bzero.h"
 #include "libxrdp.h"
 #include "ms-rdpbcgr.h"
 #include "log.h"
@@ -456,7 +457,7 @@ xrdp_sec_delete(struct xrdp_sec *self)
     g_free(self->client_mcs_data.data);
     g_free(self->server_mcs_data.data);
     /* Crypto information must always be cleared */
-    g_memset(self, 0, sizeof(struct xrdp_sec));
+    explicit_bzero(self, sizeof(struct xrdp_sec));
     g_free(self);
 }
 
