@@ -22,6 +22,7 @@
 #include <config_ac.h>
 #endif
 
+#include "explicit_bzero.h"
 #include "libxrdp.h"
 #include "ms-rdpbcgr.h"
 #include "log.h"
@@ -415,6 +416,8 @@ xrdp_rdp_delete(struct xrdp_rdp *self)
 #if defined(XRDP_NEUTRINORDP)
     rfx_context_free((RFX_CONTEXT *)(self->rfx_enc));
 #endif
+    explicit_bzero(self->client_info.password,
+                   sizeof(self->client_info.password));
     g_free(self->client_info.tls_ciphers);
     g_free(self);
 }
