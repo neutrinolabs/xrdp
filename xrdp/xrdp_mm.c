@@ -831,30 +831,31 @@ xrdp_mm_process_rail_update_window_text(struct xrdp_mm *self, struct stream *s)
 static int
 xrdp_mm_process_rail_drawing_orders(struct xrdp_mm *self, struct stream *s)
 {
-    int order_type;
-    int rv;
-
-    rv = 0;
-    in_uint32_le(s, order_type);
-
-    switch (order_type)
+    // Check the order_type is present in the stream
+    int rv = !s_check_rem_and_log(s, 4, "Parsing RAIL drawing order_type");
+    if (rv == 0)
     {
-        case 2: /* create_window */
-            xrdp_mm_process_rail_create_window(self, s);
-            break;
-        case 4: /* destroy_window */
-            xrdp_mm_process_rail_destroy_window(self, s);
-            break;
-        case 6: /* show_window */
-            rv = xrdp_mm_process_rail_show_window(self, s);
-            break;
-        case 8: /* update title info */
-            rv = xrdp_mm_process_rail_update_window_text(self, s);
-            break;
-        default:
-            break;
-    }
+        int order_type;
+        in_uint32_le(s, order_type);
 
+        switch (order_type)
+        {
+            case 2: /* create_window */
+                xrdp_mm_process_rail_create_window(self, s);
+                break;
+            case 4: /* destroy_window */
+                xrdp_mm_process_rail_destroy_window(self, s);
+                break;
+            case 6: /* show_window */
+                rv = xrdp_mm_process_rail_show_window(self, s);
+                break;
+            case 8: /* update title info */
+                rv = xrdp_mm_process_rail_update_window_text(self, s);
+                break;
+            default:
+                break;
+        }
+    }
     return rv;
 }
 
