@@ -924,15 +924,18 @@ xrdp_mm_process_rail_update_window_text(struct xrdp_mm *self, struct stream *s)
     int flags;
     int rv;
     int window_id;
-    struct rail_window_state_order rwso;
+    struct rail_window_state_order rwso = {0};
 
     LOG(LOG_LEVEL_DEBUG, "xrdp_mm_process_rail_update_window_text:");
+    if (!s_check_rem_and_log(s, 12, "Parsing RAIL update window text header"))
+    {
+        return 1;
+    }
     in_uint32_le(s, window_id);
     in_uint32_le(s, flags);
-    LOG(LOG_LEVEL_DEBUG, "  update window title info: 0x%8.8x", window_id);
-
-    g_memset(&rwso, 0, sizeof(rwso));
     in_uint32_le(s, size); /* title size */
+
+    LOG(LOG_LEVEL_DEBUG, "  update window title info: 0x%8.8x", window_id);
     if (size < 0 || !s_check_rem(s, size))
     {
         LOG(LOG_LEVEL_ERROR, "%s : invalid window text size %d",
