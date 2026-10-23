@@ -127,8 +127,20 @@ Processing Standard 140-1 validated encryption methods.
 \fBfork\fP=\fI[true|false]\fP
 If set to \fB1\fR, \fBtrue\fR or \fByes\fR for each incoming connection \fBxrdp\fR(8) forks a sub-process instead of using threads.
 
-Forking is more secure than using threads. In threaded mode, a compromised
-xrdp process has access to all user sessions.
+Forking is more secure than using threads. In threaded mode:
+.RS
+.IP \(bu
+a compromised xrdp process has access to all user sessions.
+.IP \(bu
+it may not be possible to allocate enough non-paged storage
+to store sensitive information for all threads securely.
+.RE
+
+.TP
+\fBmax_threads\fP=\fI<integer>\fP
+Only used if \fBfork\fP is set to \fIfalse\fP. Sets the number of separate
+threads xrdp will handle. Defaults to 10.
+
 .TP
 \fBhidelogwindow\fP=\fI[true|false]\fP
 If set to \fB1\fP, \fBtrue\fP or \fByes\fP, \fBxrdp\fP will not show a window for log messages.

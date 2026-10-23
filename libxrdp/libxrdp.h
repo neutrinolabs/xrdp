@@ -98,8 +98,10 @@ struct xrdp_fastpath
 
 
 /* sec */
+/* This contains sensitive security information, and should be non-paged */
 struct xrdp_sec
 {
+    int nonpaged; // Allocated from nonpaged storage?
     struct xrdp_rdp *rdp_layer; /* owner */
     struct xrdp_mcs *mcs_layer;
     struct xrdp_fastpath *fastpath_layer;
@@ -164,8 +166,10 @@ struct xrdp_channel
 };
 
 /* rdp */
+/* This contains sensitive security information in client_info */
 struct xrdp_rdp
 {
+    int nonpaged; // Allocated from nonpaged storage?
     struct xrdp_session *session;
     struct xrdp_sec *sec_layer;
     int share_id;

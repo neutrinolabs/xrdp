@@ -735,6 +735,7 @@ struct xrdp_startup_params
     int help;
     int version;
     int fork;
+    unsigned int max_threads;
     int dump_config;
     int license;
     int tcp_send_buffer_bytes;

@@ -7,6 +7,9 @@ ini_version=1
 ; may compromise the safety of the system. See xrdp.ini(5) for details.
 fork=true
 
+; In forking mode, maximum number of spawned threads
+#max_threads=10
+
 ; ports to listen on, number alone means listen on all interfaces
 ; 0.0.0.0 or :: if ipv6 is configured
 ; space between multiple occurrences
