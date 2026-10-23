@@ -32,6 +32,25 @@
 #define TS_MONITOR_ATTRIBUTES_SIZE 20 /* [MS-RDPBCGR] 2.2.1.3.9 */
 
 /******************************************************************************/
+void EXPORT_CC
+libxrdp_priv_preinit(unsigned short thread_count)
+{
+    size_t pagesize = g_pagesize();
+    if (pagesize != 0)
+    {
+        unsigned page_count = 0;
+        // Work out the number of pages needed for xrdp_sec, and xrdp_rdp
+        // (e.e. xrdp_client_info). These are persistent and contain
+        // security information.
+        page_count += (sizeof(struct xrdp_sec) + (pagesize - 1)) / pagesize;
+        page_count += (sizeof(struct xrdp_rdp) + (pagesize - 1)) / pagesize;
+
+        // Request non-paged storage for each thread
+        g_request_nonpaged(page_count * thread_count);
+    }
+}
+
+/******************************************************************************/
 struct xrdp_session *EXPORT_CC
 libxrdp_init(struct xrdp_process *id, struct trans *trans, const char *xrdp_ini)
 {

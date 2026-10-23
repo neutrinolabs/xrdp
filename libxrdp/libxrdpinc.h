@@ -102,7 +102,28 @@ struct xrdp_drdynvc_procs
 /* Defined in xrdp_client_info.h */
 struct display_size_description;
 
-/***
+/**
+ * Allocate nonpaged storage quota for the XRDP library
+ *
+ * The XRDP library uses nonpaged storage (if available) to store
+ * presistent data structures containing sensitive information. This
+ * routine should be called before libxrdp_init() to try to allocate quota
+ * for these structures.
+ *
+ * This routine allocates no memory, but tries to raise the process
+ * quota for nonpaged memory allocations so that future memory allocations
+ * will succeed.
+ *
+ * Ideally this call will be made with privilege (hence the name). Failures
+ * are logged.
+ *
+ * @param thread_count Number of threads in this process needing
+ *                     nonpaged storage.
+ */
+void
+libxrdp_priv_preinit(unsigned short thread_count);
+
+/**
  * Initialise the XRDP library
  *
  * @param proc XRDP instance to use with this library

@@ -317,6 +317,15 @@ read_xrdp_ini_startup_params(struct xrdp_startup_params *startup_params)
                 }
             }
 
+            else if (g_strcasecmp(name, "max_threads") == 0)
+            {
+                int max_threads = g_atoi(val);
+                if (max_threads >= 1)
+                {
+                    startup_params->max_threads = max_threads;
+                }
+            }
+
             else if (g_strcasecmp(name, "tcp_nodelay") == 0)
             {
                 startup_params->tcp_nodelay = g_text2bool(val);
@@ -517,7 +526,11 @@ main(int argc, char **argv)
 {
     int exit_status = 1;
     enum logReturns error;
-    struct xrdp_startup_params startup_params = {0};
+    struct xrdp_startup_params startup_params =
+    {
+        .xrdp_ini = XRDP_CFG_PATH "/xrdp.ini",
+        .max_threads = 10
+    };
     int pid;
     int daemon_pid = 0;
     int daemon;
@@ -535,8 +548,6 @@ main(int argc, char **argv)
 
     g_init("xrdp");
     ssl_init();
-
-    startup_params.xrdp_ini = XRDP_CFG_PATH "/xrdp.ini";
 
     errored_argc = xrdp_process_params(argc, argv, &startup_params);
     if (errored_argc > 0)
@@ -717,13 +728,21 @@ main(int argc, char **argv)
         /* end of daemonizing code */
     }
 
+    // If we're not in forking mode, try to allocate nonpaged
+    // storage for some threads while we still have privilege
+    if (!startup_params.fork)
+    {
+        libxrdp_priv_preinit(startup_params.max_threads);
+    }
+
     g_listen = xrdp_listen_create(&startup_params);
     if (xrdp_listen_init(g_listen) != 0)
     {
         LOG(LOG_LEVEL_ALWAYS, "Failed to start xrdp daemon, "
             "possibly address already in use.");
     }
-    // If we're not in forking mode, we drop privileges before
+
+    // If we're not in forking mode, we drop privileges now before
     // accepting connections. In forking mode we can't do this,
     // as we need to maintain UID/GID separation between the main
     // listener and its sub-processes.
