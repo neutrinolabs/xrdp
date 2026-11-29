@@ -48,6 +48,7 @@ struct xrdp_encoder
     int frame_id_client; /* last frame id received from client */
     int frame_id_server; /* last frame id received from Xorg */
     int frame_id_server_sent;
+    int frame_id_offset;
     int frames_in_flight;
     int gfx;
     int gfx_ack_off;

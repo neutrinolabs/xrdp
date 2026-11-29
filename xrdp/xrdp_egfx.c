@@ -1501,7 +1501,7 @@ xrdp_egfx_shutdown_delete(struct xrdp_egfx *egfx)
     if (rdp8_get_stats(egfx->bulk->handle, &stats) == RDP8_ERROR_NONE)
     {
         float ratio = stats.ubytes;
-        ratio /= stats.cbytes;
+        ratio = stats.cbytes != 0 ? ratio / stats.cbytes : 0.0;
         LOG(LOG_LEVEL_INFO, "xrdp_egfx_delete: bulk stats ubytes %lld "
             "cbytes %lld cbytes_count %d ratio %f",
             stats.ubytes, stats.cbytes, stats.cbytes_count, ratio);
