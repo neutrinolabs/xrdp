@@ -214,6 +214,7 @@ xrdp_encoder_create(struct xrdp_mm *mm)
         return NULL;
     }
     self->mm = mm;
+    self->frame_id_offset = mm->login_frame_id;
     self->process_enc = process_enc_egfx;
     if (client_info->jpeg_codec_id != 0)
     {
@@ -791,11 +792,12 @@ gfx_wiretosurface1(struct xrdp_encoder *self,
                    struct xrdp_egfx_bulk *bulk, struct stream *in_s,
                    XRDP_ENC_DATA *enc)
 {
-#if defined(XRDP_X264) || defined(XRDP_OPENH264)
-    int index;
     int surface_id;
     int codec_id;
     int pixel_format;
+    struct xrdp_egfx_rect dst_rect;
+#if defined(XRDP_X264) || defined(XRDP_OPENH264)
+    int index;
     int num_rects_d;
     int num_rects_c;
     struct stream *rv;
@@ -809,7 +811,6 @@ gfx_wiretosurface1(struct xrdp_encoder *self,
     int flags;
     struct xrdp_egfx_rect *d_rects;
     struct xrdp_egfx_rect *c_rects;
-    struct xrdp_egfx_rect dst_rect;
     int error;
     struct stream ls;
     struct stream *s;
@@ -817,7 +818,39 @@ gfx_wiretosurface1(struct xrdp_encoder *self,
     struct xrdp_enc_gfx_cmd *enc_gfx_cmd = &(enc->u.gfx);
     int mon_index;
     int connection_type;
+#endif
 
+    if (!s_check_rem(in_s, 5))
+    {
+        return NULL;
+    }
+    in_uint16_le(in_s, surface_id);
+    in_uint16_le(in_s, codec_id);
+    in_uint8(in_s, pixel_format);
+    if (codec_id == XR_RDPGFX_CODECID_PLANAR)
+    {
+        char *bitmap_data;
+        int bitmap_data_length;
+
+        if (!s_check_rem(in_s, 12))
+        {
+            return NULL;
+        }
+        in_uint16_le(in_s, dst_rect.x1);
+        in_uint16_le(in_s, dst_rect.y1);
+        in_uint16_le(in_s, dst_rect.x2);
+        in_uint16_le(in_s, dst_rect.y2);
+        in_uint32_le(in_s, bitmap_data_length);
+        if (!s_check_rem(in_s, bitmap_data_length))
+        {
+            return NULL;
+        }
+        in_uint8p(in_s, bitmap_data, bitmap_data_length);
+        return xrdp_egfx_wire_to_surface1(bulk, surface_id, codec_id,
+                                          pixel_format, &dst_rect,
+                                          bitmap_data, bitmap_data_length);
+    }
+#if defined(XRDP_X264) || defined(XRDP_OPENH264)
     connection_type = self->mm->wm->client_info->mcs_connection_type;
 
     s = &ls;
@@ -829,14 +862,11 @@ gfx_wiretosurface1(struct xrdp_encoder *self,
         return NULL;
     }
     s->p = s->data;
-    if (!s_check_rem(in_s, 11))
+    if (!s_check_rem(in_s, 6))
     {
         g_free(s->data);
         return NULL;
     }
-    in_uint16_le(in_s, surface_id);
-    in_uint16_le(in_s, codec_id);
-    in_uint8(in_s, pixel_format);
     in_uint32_le(in_s, flags);
     mon_index = (flags >> 28) & 0xF;
     in_uint16_le(in_s, num_rects_d);
@@ -1302,6 +1332,7 @@ gfx_startframe(struct xrdp_encoder *self,
     }
     in_uint32_le(in_s, frame_id);
     in_uint32_le(in_s, time_stamp);
+    frame_id += self->frame_id_offset;
     return xrdp_egfx_frame_start(bulk, frame_id, time_stamp);
 }
 
@@ -1318,6 +1349,7 @@ gfx_endframe(struct xrdp_encoder *self,
     }
     in_uint32_le(in_s, frame_id);
     *aframe_id = frame_id;
+    frame_id += self->frame_id_offset;
     return xrdp_egfx_frame_end(bulk, frame_id);
 }
 
@@ -1380,6 +1412,23 @@ gfx_mapsurfacetooutput(struct xrdp_encoder *self,
     in_uint32_le(in_s, x);
     in_uint32_le(in_s, y);
     return xrdp_egfx_map_surface(bulk, surface_id, x, y);
+}
+
+/*****************************************************************************/
+static struct stream *
+gfx_capsconfirm(struct xrdp_encoder *self,
+                struct xrdp_egfx_bulk *bulk, struct stream *in_s)
+{
+    int version;
+    int flags;
+
+    if (!s_check_rem(in_s, 8))
+    {
+        return NULL;
+    }
+    in_uint32_le(in_s, version);
+    in_uint32_le(in_s, flags);
+    return xrdp_egfx_capsconfirm(bulk, version, flags);
 }
 
 /*****************************************************************************/
@@ -1452,6 +1501,9 @@ process_enc_egfx(struct xrdp_encoder *self, XRDP_ENC_DATA *enc)
                 break;
             case XR_RDPGFX_CMDID_MAPSURFACETOOUTPUT:    /* 0x000F */
                 s = gfx_mapsurfacetooutput(self, bulk, &in_s);
+                break;
+            case XR_RDPGFX_CMDID_CAPSCONFIRM:           /* 0x0013 */
+                s = gfx_capsconfirm(self, bulk, &in_s);
                 break;
             default:
                 break;
