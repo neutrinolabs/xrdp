@@ -100,7 +100,11 @@ common_pam_login(struct auth_info *auth_info,
 
     if (need_pam_authenticate)
     {
-        perror = pam_authenticate(auth_info->ph, 0);
+        /* Like OpenSSH's default PermitEmptyPasswords=no: never let a
+         * module (e.g. pam_unix 'nullok', Linux-PAM or OpenPAM) accept an
+         * account whose stored password field is empty, whatever the
+         * client typed. */
+        perror = pam_authenticate(auth_info->ph, PAM_DISALLOW_NULL_AUTHTOK);
 
         if (perror != PAM_SUCCESS)
         {

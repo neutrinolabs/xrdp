@@ -195,6 +195,13 @@ auth_userpass(const char *user, const char *pass,
             auth_end(auth_info);
             auth_info = NULL;
         }
+        else if (pass[0] == '\0')
+        {
+            // GHSA-3rww-h298-82rx : Disallow empty passwords
+            status = E_SCP_LOGIN_NOT_AUTHENTICATED;
+            auth_end(auth_info);
+            auth_info = NULL;
+        }
     }
 
     if (errorcode != NULL)
