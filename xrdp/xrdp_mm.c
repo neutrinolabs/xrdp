@@ -856,14 +856,256 @@ xrdp_mm_process_rail_drawing_orders(struct xrdp_mm *self, struct stream *s)
     return rv;
 }
 
+/*****************************************************************************/
+/* helper to create an enc data struct and stream for gfx pipeline commands */
+static XRDP_ENC_DATA *
+xrdp_mm_pipeline_create_cmd(struct xrdp_mm *self, int cmd_id, int payload_bytes,
+                            struct stream *ls)
+{
+    XRDP_ENC_DATA *enc;
+
+    if (self->encoder == NULL)
+    {
+        return NULL;
+    }
+    enc = g_new0(struct xrdp_enc_data, 1);
+    if (enc == NULL)
+    {
+        return NULL;
+    }
+    ENC_SET_BIT(enc->flags, ENC_FLAGS_GFX_BIT);
+    enc->u.gfx.cmd_bytes = 8 + payload_bytes;
+    enc->u.gfx.cmd = g_new(char, enc->u.gfx.cmd_bytes);
+    if (enc->u.gfx.cmd == NULL)
+    {
+        g_free(enc);
+        return NULL;
+    }
+    g_memset(ls, 0, sizeof(*ls));
+    ls->data = enc->u.gfx.cmd;
+    ls->p = ls->data;
+    ls->end = ls->data + enc->u.gfx.cmd_bytes;
+    out_uint16_le(ls, cmd_id);
+    out_uint8s(ls, 2); /* flags */
+    out_uint32_le(ls, enc->u.gfx.cmd_bytes);
+    return enc;
+}
+
+/*****************************************************************************/
+/* helper to enqueue enc data to encoder thread */
+static int
+xrdp_mm_pipeline_send_cmd(struct xrdp_mm *self, XRDP_ENC_DATA *enc)
+{
+    if (self->encoder == NULL || enc == NULL)
+    {
+        return 1;
+    }
+    /* insert into fifo for encoder thread to process */
+    tc_mutex_lock(self->encoder->mutex);
+    fifo_add_item(self->encoder->fifo_to_proc, enc);
+    tc_mutex_unlock(self->encoder->mutex);
+    /* signal xrdp_encoder thread */
+    g_set_wait_obj(self->encoder->xrdp_encoder_event_to_proc);
+    return 0;
+}
+
+/*****************************************************************************/
+/* send through the gfx pipeline */
+static int
+xrdp_mm_pipeline_capsconfirm(struct xrdp_mm *self, int version, int flags)
+{
+    XRDP_ENC_DATA *enc;
+    struct stream ls;
+
+    enc = xrdp_mm_pipeline_create_cmd(self, XR_RDPGFX_CMDID_CAPSCONFIRM, 8, &ls);
+    if (enc == NULL)
+    {
+        return self->encoder == NULL ? 0 : 1;
+    }
+    out_uint32_le(&ls, version);
+    out_uint32_le(&ls, flags);
+    return xrdp_mm_pipeline_send_cmd(self, enc);
+}
+
+/*****************************************************************************/
+/* send thought the gfx pipeline */
+static int
+xrdp_mm_pipeline_reset_graphics(struct xrdp_mm *self, int width, int height,
+                                int monitor_count, struct monitor_info *mi)
+{
+    XRDP_ENC_DATA *enc;
+    struct stream ls;
+    int index;
+    int num_monitors;
+
+    num_monitors = (monitor_count < 1 || mi == NULL) ? 1 : monitor_count;
+    enc = xrdp_mm_pipeline_create_cmd(self, XR_RDPGFX_CMDID_RESETGRAPHICS,
+                                      12 + num_monitors * 20, &ls);
+    if (enc == NULL)
+    {
+        return self->encoder == NULL ? 0 : 1;
+    }
+    out_uint32_le(&ls, width);
+    out_uint32_le(&ls, height);
+    out_uint32_le(&ls, num_monitors);
+    if (monitor_count < 1 || mi == NULL)
+    {
+        out_uint32_le(&ls, 0);
+        out_uint32_le(&ls, 0);
+        out_uint32_le(&ls, width - 1);
+        out_uint32_le(&ls, height - 1);
+        out_uint32_le(&ls, 1);
+    }
+    else
+    {
+        for (index = 0; index < num_monitors; index++)
+        {
+            out_uint32_le(&ls, mi[index].left);
+            out_uint32_le(&ls, mi[index].top);
+            out_uint32_le(&ls, mi[index].right);
+            out_uint32_le(&ls, mi[index].bottom);
+            out_uint32_le(&ls, mi[index].is_primary);
+        }
+    }
+    return xrdp_mm_pipeline_send_cmd(self, enc);
+}
+
+/*****************************************************************************/
+/* send thought the gfx pipeline */
+static int
+xrdp_mm_pipeline_create_surface(struct xrdp_mm *self, int surface_id,
+                                int width, int height, int pixel_format)
+{
+    XRDP_ENC_DATA *enc;
+    struct stream ls;
+
+    enc = xrdp_mm_pipeline_create_cmd(self, XR_RDPGFX_CMDID_CREATESURFACE, 7, &ls);
+    if (enc == NULL)
+    {
+        return self->encoder == NULL ? 0 : 1;
+    }
+    out_uint16_le(&ls, surface_id);
+    out_uint16_le(&ls, width);
+    out_uint16_le(&ls, height);
+    out_uint8(&ls, pixel_format);
+    return xrdp_mm_pipeline_send_cmd(self, enc);
+}
+
+/*****************************************************************************/
+/* send thought the gfx pipeline */
+static int
+xrdp_mm_pipeline_map_surface(struct xrdp_mm *self, int surface_id,
+                             int x, int y)
+{
+    XRDP_ENC_DATA *enc;
+    struct stream ls;
+
+    enc = xrdp_mm_pipeline_create_cmd(self, XR_RDPGFX_CMDID_MAPSURFACETOOUTPUT, 10, &ls);
+    if (enc == NULL)
+    {
+        return self->encoder == NULL ? 0 : 1;
+    }
+    out_uint16_le(&ls, surface_id);
+    out_uint32_le(&ls, x);
+    out_uint32_le(&ls, y);
+    return xrdp_mm_pipeline_send_cmd(self, enc);
+}
+
+/*****************************************************************************/
+/* send thought the gfx pipeline */
+int
+xrdp_mm_pipeline_frame_start(struct xrdp_mm *self, int frame_id, int timestamp)
+{
+    XRDP_ENC_DATA *enc;
+    struct stream ls;
+
+    LOG_DEVEL(LOG_LEVEL_INFO, "xrdp_mm_pipeline_frame_start: frame_id %d", frame_id);
+
+    enc = xrdp_mm_pipeline_create_cmd(self, XR_RDPGFX_CMDID_STARTFRAME, 8, &ls);
+    if (enc == NULL)
+    {
+        return self->encoder == NULL ? 0 : 1;
+    }
+    out_uint32_le(&ls, frame_id);
+    out_uint32_le(&ls, timestamp);
+    return xrdp_mm_pipeline_send_cmd(self, enc);
+}
+
+/*****************************************************************************/
+/* send thought the gfx pipeline */
+int
+xrdp_mm_pipeline_frame_end(struct xrdp_mm *self, int frame_id)
+{
+    XRDP_ENC_DATA *enc;
+    struct stream ls;
+
+    enc = xrdp_mm_pipeline_create_cmd(self, XR_RDPGFX_CMDID_ENDFRAME, 4, &ls);
+    if (enc == NULL)
+    {
+        return self->encoder == NULL ? 0 : 1;
+    }
+    out_uint32_le(&ls, frame_id);
+    return xrdp_mm_pipeline_send_cmd(self, enc);
+}
+
+/*****************************************************************************/
+/* send thought the gfx pipeline */
+static int
+xrdp_mm_pipeline_wire_to_surface1(struct xrdp_mm *self, int surface_id,
+                                  int codec_id, int pixel_format,
+                                  struct xrdp_egfx_rect *dest_rect,
+                                  void *bitmap_data, int bitmap_data_length)
+{
+    XRDP_ENC_DATA *enc;
+    struct stream ls;
+    int payload_bytes;
+
+    LOG_DEVEL(LOG_LEVEL_INFO, "xrdp_mm_pipeline_wire_to_surface1:");
+
+    payload_bytes = 2 + 2 + 1 + 8 + 4 + bitmap_data_length;
+    enc = xrdp_mm_pipeline_create_cmd(self, XR_RDPGFX_CMDID_WIRETOSURFACE_1,
+                                      payload_bytes, &ls);
+    if (enc == NULL)
+    {
+        return self->encoder == NULL ? 0 : 1;
+    }
+    out_uint16_le(&ls, surface_id);
+    out_uint16_le(&ls, codec_id);
+    out_uint8(&ls, pixel_format);
+    out_uint16_le(&ls, dest_rect->x1);
+    out_uint16_le(&ls, dest_rect->y1);
+    out_uint16_le(&ls, dest_rect->x2);
+    out_uint16_le(&ls, dest_rect->y2);
+    out_uint32_le(&ls, bitmap_data_length);
+    out_uint8a(&ls, bitmap_data, bitmap_data_length);
+    return xrdp_mm_pipeline_send_cmd(self, enc);
+}
+
+/*****************************************************************************/
+/* send thought the gfx pipeline */
+static int
+xrdp_mm_pipeline_delete_surface(struct xrdp_mm *self, int surface_id)
+{
+    XRDP_ENC_DATA *enc;
+    struct stream ls;
+
+    enc = xrdp_mm_pipeline_create_cmd(self, XR_RDPGFX_CMDID_DELETESURFACE, 2, &ls);
+    if (enc == NULL)
+    {
+        return self->encoder == NULL ? 0 : 1;
+    }
+    out_uint16_le(&ls, surface_id);
+    return xrdp_mm_pipeline_send_cmd(self, enc);
+}
+
 #define GFX_PLANAR_BYTES (32 * 1024)
 
 /******************************************************************************/
 int
-xrdp_mm_egfx_send_planar_bitmap(struct xrdp_mm *self,
-                                struct xrdp_bitmap *bitmap,
-                                struct xrdp_rect *rect, int surface_id,
-                                int x, int y)
+xrdp_mm_pipeline_planar_bitmap(struct xrdp_mm *self,
+                               struct xrdp_bitmap *bitmap,
+                               struct xrdp_rect *rect, int surface_id,
+                               int x, int y)
 {
     struct xrdp_egfx_rect gfx_rect;
     struct stream *comp_s;
@@ -882,8 +1124,8 @@ xrdp_mm_egfx_send_planar_bitmap(struct xrdp_mm *self,
     int cy;
     int rv = 0;
 
-    LOG_DEVEL(LOG_LEVEL_TRACE, "xrdp_mm_egfx_send_planar_bitmap:");
-    LOG_DEVEL(LOG_LEVEL_DEBUG, "xrdp_mm_egfx_send_planar_bitmap: "
+    LOG_DEVEL(LOG_LEVEL_TRACE, "xrdp_mm_pipeline_planar_bitmap:");
+    LOG_DEVEL(LOG_LEVEL_DEBUG, "xrdp_mm_pipeline_planar_bitmap: "
               "surface_id %d rect %d %d %d %d x %d y %d",
               surface_id, rect->left, rect->top, rect->right, rect->bottom,
               x, y);
@@ -921,21 +1163,23 @@ xrdp_mm_egfx_send_planar_bitmap(struct xrdp_mm *self,
             cx = 4096 / cy;
         }
     }
-    LOG_DEVEL(LOG_LEVEL_TRACE, "xrdp_mm_egfx_send_planar_bitmap: cx %d cy %d", cx, cy);
+    LOG_DEVEL(LOG_LEVEL_TRACE, "xrdp_mm_pipeline_planar_bitmap: cx %d cy %d", cx, cy);
     pixels = g_new(char, GFX_PLANAR_BYTES);
     make_stream(comp_s);
     init_stream(comp_s, GFX_PLANAR_BYTES);
     make_stream(temp_s);
     init_stream(temp_s, GFX_PLANAR_BYTES);
-    if (xrdp_egfx_send_frame_start(self->egfx, 1, 0) != 0)
+
+    self->login_frame_id++;
+    if (xrdp_mm_pipeline_frame_start(self, self->login_frame_id, 0) != 0)
     {
-        LOG(LOG_LEVEL_INFO, "xrdp_mm_egfx_send_planar_bitmap: "
-            "xrdp_egfx_send_frame_start error");
+        LOG(LOG_LEVEL_INFO, "xrdp_mm_pipeline_planar_bitmap: "
+            "xrdp_mm_pipeline_frame_start error");
         rv = 1;
         goto cleanup;
     }
 
-    LOG_DEVEL(LOG_LEVEL_TRACE, "xrdp_mm_egfx_send_planar_bitmap: left %d top %d right %d "
+    LOG_DEVEL(LOG_LEVEL_TRACE, "xrdp_mm_pipeline_planar_bitmap: left %d top %d right %d "
               "bottom %d", rect->left, rect->top, rect->right, rect->bottom);
     for (yindex = rect->top; yindex < rect->bottom; yindex += cy)
     {
@@ -945,7 +1189,7 @@ xrdp_mm_egfx_send_planar_bitmap(struct xrdp_mm *self,
         {
             bwidth = rect->right - xindex;
             bwidth = MIN(bwidth, cx);
-            LOG_DEVEL(LOG_LEVEL_TRACE, "xrdp_mm_egfx_send_planar_bitmap: xindex %d "
+            LOG_DEVEL(LOG_LEVEL_TRACE, "xrdp_mm_pipeline_planar_bitmap: xindex %d "
                       "yindex %d, bwidth %d bheight %d",
                       xindex, yindex, bwidth, bheight);
             src8 = bitmap->data + bitmap->line_size * yindex + xindex * 4;
@@ -964,38 +1208,40 @@ xrdp_mm_egfx_send_planar_bitmap(struct xrdp_mm *self,
             comp_s->p = comp_s->data;
             if (lines != bheight)
             {
-                LOG(LOG_LEVEL_INFO, "xrdp_mm_egfx_send_planar_bitmap: "
+                LOG(LOG_LEVEL_INFO, "xrdp_mm_pipeline_planar_bitmap: "
                     "lines(%d) != bheight(%d) error", lines, bheight);
             }
             else
             {
                 comp_bytes = (int)(comp_s->end - comp_s->data);
-                LOG_DEVEL(LOG_LEVEL_TRACE, "xrdp_mm_egfx_send_planar_bitmap: lines %d "
+                LOG_DEVEL(LOG_LEVEL_TRACE, "xrdp_mm_pipeline_planar_bitmap: lines %d "
                           "comp_bytes %d", lines, comp_bytes);
                 gfx_rect.x1 = xindex - x;
                 gfx_rect.y1 = yindex - y;
                 gfx_rect.x2 = gfx_rect.x1 + bwidth;
                 gfx_rect.y2 = gfx_rect.y1 + bheight;
-                if (xrdp_egfx_send_wire_to_surface1(self->egfx, surface_id,
-                                                    XR_RDPGFX_CODECID_PLANAR,
-                                                    XR_PIXEL_FORMAT_XRGB_8888,
-                                                    &gfx_rect, comp_s->data,
-                                                    comp_bytes) != 0)
+                if (xrdp_mm_pipeline_wire_to_surface1(self, surface_id,
+                                                      XR_RDPGFX_CODECID_PLANAR,
+                                                      XR_PIXEL_FORMAT_XRGB_8888,
+                                                      &gfx_rect, comp_s->data,
+                                                      comp_bytes) != 0)
                 {
-                    LOG(LOG_LEVEL_INFO, "xrdp_mm_egfx_send_planar_bitmap: "
-                        "xrdp_egfx_send_wire_to_surface1 error");
+                    LOG(LOG_LEVEL_INFO, "xrdp_mm_pipeline_planar_bitmap: "
+                        "xrdp_mm_pipeline_wire_to_surface1 error");
                     rv = 1;
                     goto cleanup;
                 }
             }
         }
     }
-    if (xrdp_egfx_send_frame_end(self->egfx, 1) != 0)
+
+    if (xrdp_mm_pipeline_frame_end(self, self->login_frame_id) != 0)
     {
-        LOG(LOG_LEVEL_INFO, "xrdp_mm_egfx_send_planar_bitmap: "
-            "xrdp_egfx_send_frame_end error");
+        LOG(LOG_LEVEL_INFO, "xrdp_mm_pipeline_planar_bitmap: "
+            "xrdp_mm_pipeline_frame_end error");
         rv = 1;
     }
+
 cleanup:
     g_free(pixels);
     free_stream(comp_s);
@@ -1111,7 +1357,7 @@ cmpverfunc (const void *a, const void *b)
 
 /******************************************************************************/
 static int
-xrdp_mm_egfx_create_surfaces(struct xrdp_mm *self)
+xrdp_mm_pipeline_create_surfaces(struct xrdp_mm *self)
 {
     int surface_id;
     int index;
@@ -1125,7 +1371,7 @@ xrdp_mm_egfx_create_surfaces(struct xrdp_mm *self)
 
     screen = self->wm->screen;
     count = self->wm->client_info->display_sizes.monitorCount;
-    LOG_DEVEL(LOG_LEVEL_INFO, "xrdp_mm_egfx_create_surfaces: "
+    LOG_DEVEL(LOG_LEVEL_INFO, "xrdp_mm_pipeline_create_surfaces: "
               "monitor count %d", count);
     if (count < 1)
     {
@@ -1133,12 +1379,12 @@ xrdp_mm_egfx_create_surfaces(struct xrdp_mm *self)
         top = 0;
         width = screen->width;
         height = screen->height;
-        xrdp_egfx_send_create_surface(self->egfx, self->egfx->surface_id,
-                                      width, height,
-                                      XR_PIXEL_FORMAT_XRGB_8888);
-        xrdp_egfx_send_map_surface(self->egfx, self->egfx->surface_id,
-                                   left, top);
-        LOG(LOG_LEVEL_INFO, "xrdp_mm_egfx_create_surfaces: map "
+        xrdp_mm_pipeline_create_surface(self, self->egfx->surface_id,
+                                        width, height,
+                                        XR_PIXEL_FORMAT_XRGB_8888);
+        xrdp_mm_pipeline_map_surface(self, self->egfx->surface_id,
+                                     left, top);
+        LOG(LOG_LEVEL_INFO, "xrdp_mm_pipeline_create_surfaces: map "
             "surface_id %d left %d top %d width %d height %d",
             self->egfx->surface_id, left, top, width, height);
         return 0;
@@ -1151,11 +1397,11 @@ xrdp_mm_egfx_create_surfaces(struct xrdp_mm *self)
         top = mi->top;
         width = mi->right - mi->left + 1;
         height = mi->bottom - mi->top + 1;
-        xrdp_egfx_send_create_surface(self->egfx, surface_id,
-                                      width, height,
-                                      XR_PIXEL_FORMAT_XRGB_8888);
-        xrdp_egfx_send_map_surface(self->egfx, surface_id, left, top);
-        LOG(LOG_LEVEL_INFO, "xrdp_mm_egfx_create_surfaces: map "
+        xrdp_mm_pipeline_create_surface(self, surface_id,
+                                        width, height,
+                                        XR_PIXEL_FORMAT_XRGB_8888);
+        xrdp_mm_pipeline_map_surface(self, surface_id, left, top);
+        LOG(LOG_LEVEL_INFO, "xrdp_mm_pipeline_create_surfaces: map "
             "surface_id %d left %d top %d width %d height %d",
             surface_id, left, top, width, height);
     }
@@ -1173,13 +1419,13 @@ xrdp_mm_egfx_delete_surfaces(struct xrdp_mm *self)
               "monitor count %d", count);
     if (count < 1)
     {
-        xrdp_egfx_send_delete_surface(self->egfx, self->egfx->surface_id);
+        xrdp_mm_pipeline_delete_surface(self, self->egfx->surface_id);
     }
     else
     {
         for (index = 0; index < count; index++)
         {
-            xrdp_egfx_send_delete_surface(self->egfx, index);
+            xrdp_mm_pipeline_delete_surface(self, index);
         }
     }
     return 0;
@@ -1300,23 +1546,23 @@ xrdp_mm_egfx_caps_advertise(void *user, int caps_count,
 
     if (best_index >= 0)
     {
+        self->encoder = xrdp_encoder_create(self);
         LOG(LOG_LEVEL_INFO, "  replying version 0x%8.8x flags 0x%8.8x",
             ver_flags[best_index].version, ver_flags[best_index].flags);
-        error = xrdp_egfx_send_capsconfirm(self->egfx,
-                                           ver_flags[best_index].version,
-                                           ver_flags[best_index].flags);
-        LOG(LOG_LEVEL_INFO, "xrdp_mm_egfx_caps_advertise: xrdp_egfx_send_capsconfirm "
+        error = xrdp_mm_pipeline_capsconfirm(self,
+                                             ver_flags[best_index].version,
+                                             ver_flags[best_index].flags);
+        LOG(LOG_LEVEL_INFO, "xrdp_mm_egfx_caps_advertise: xrdp_mm_pipeline_capsconfirm "
             "error %d best_index %d", error, best_index);
-        error = xrdp_egfx_send_reset_graphics(self->egfx,
-                                              screen->width, screen->height,
-                                              self->wm->client_info->display_sizes.monitorCount,
-                                              self->wm->client_info->display_sizes.minfo);
-        LOG(LOG_LEVEL_INFO, "xrdp_mm_egfx_caps_advertise: xrdp_egfx_send_reset_graphics "
+        error = xrdp_mm_pipeline_reset_graphics(self,
+                                                screen->width, screen->height,
+                                                self->wm->client_info->display_sizes.monitorCount,
+                                                self->wm->client_info->display_sizes.minfo);
+        LOG(LOG_LEVEL_INFO, "xrdp_mm_egfx_caps_advertise: xrdp_mm_pipeline_reset_graphics "
             "error %d monitorCount %d",
             error, self->wm->client_info->display_sizes.monitorCount);
         self->egfx_up = 1;
-        xrdp_mm_egfx_create_surfaces(self);
-        self->encoder = xrdp_encoder_create(self);
+        xrdp_mm_pipeline_create_surfaces(self);
         xrdp_mm_egfx_invalidate_wm_screen(self);
 
         LOG(LOG_LEVEL_INFO, "xrdp_mm_egfx_caps_advertise: egfx created.");
@@ -1368,12 +1614,12 @@ xrdp_mm_update_module_frame_ack(struct xrdp_mm *self)
         {
             if (encoder->frame_id_server > encoder->frame_id_server_sent)
             {
-                LOG_DEVEL(LOG_LEVEL_DEBUG, "xrdp_mm_update_module_ack: "
-                          "frame_id_server %d", encoder->frame_id_server);
-                encoder->frame_id_server_sent = encoder->frame_id_server;
                 struct xrdp_mod *m = self->mod;
                 if (m != NULL)
                 {
+                    LOG_DEVEL(LOG_LEVEL_DEBUG, "xrdp_mm_update_module_ack: "
+                              "frame_id_server %d", encoder->frame_id_server);
+                    encoder->frame_id_server_sent = encoder->frame_id_server;
                     m->mod_frame_ack(m, 0,
                                      encoder->frame_id_server);
                 }
@@ -1418,6 +1664,15 @@ xrdp_mm_egfx_frame_ack(void *user, uint32_t queue_depth, int frame_id,
             LOG_DEVEL(LOG_LEVEL_TRACE, "xrdp_mm_egfx_frame_ack: "
                       "client request turn on frame acks");
             encoder->gfx_ack_off = 0;
+        }
+    }
+    if (frame_id >= 0)
+    {
+        frame_id -= encoder->frame_id_offset;
+        if (frame_id < 0)
+        {
+            /* stale ACK from prior to session connect, ignore */
+            return 0;
         }
     }
     LOG_DEVEL(LOG_LEVEL_TRACE, "xrdp_mm_egfx_frame_ack: "
@@ -1702,15 +1957,15 @@ process_display_control_monitor_layout_data(struct xrdp_wm *wm)
             // command to resize the client. For EGFX, that's all we
             // need to do.
             xrdp_mm_egfx_delete_surfaces(mm);
-            error = xrdp_egfx_send_reset_graphics(mm->egfx,
-                                                  desc_width, desc_height,
-                                                  description->description.monitorCount,
-                                                  description->description.minfo);
+            error = xrdp_mm_pipeline_reset_graphics(mm,
+                                                    desc_width, desc_height,
+                                                    description->description.monitorCount,
+                                                    description->description.minfo);
             if (error != 0)
             {
                 LOG_DEVEL(LOG_LEVEL_INFO,
                           "process_display_control_monitor_layout_data:"
-                          " egfx_send_reset_graphics failed %d", error);
+                          " xrdp_mm_pipeline_reset_graphics failed %d", error);
                 return advance_error(error, mm);
             }
             advance_resize_state_machine(mm, WMRZ_SERVER_MONITOR_RESIZE);
@@ -1819,11 +2074,11 @@ process_display_control_monitor_layout_data(struct xrdp_wm *wm)
             }
 
             // Create the encoder and surfaces
+            mm->encoder = xrdp_encoder_create(mm);
             if (mm->egfx_up)
             {
-                xrdp_mm_egfx_create_surfaces(mm);
+                xrdp_mm_pipeline_create_surfaces(mm);
             }
-            mm->encoder = xrdp_encoder_create(mm);
 
             // Ack all frames to speed up resize.
             module->mod_frame_ack(module, 0, INT_MAX);
@@ -3237,6 +3492,14 @@ xrdp_mm_display_server_connect(struct xrdp_mm *self)
 {
     int rv = 0;
 
+    if (self->encoder != NULL)
+    {
+        self->encoder->frame_id_offset = self->login_frame_id;
+        self->encoder->frame_id_server = 0;
+        self->encoder->frame_id_server_sent = 0;
+        self->encoder->frame_id_client = 0;
+    }
+
     if (xrdp_mm_setup_mod1(self) != 0)
     {
         LOG(LOG_LEVEL_ERROR, "Failure setting up module");
@@ -3922,9 +4185,9 @@ xrdp_mm_draw_dirty(struct xrdp_mm *self)
         error = xrdp_region_get_bounds(self->wm->screen_dirty_region, &rect);
         if (error == 0)
         {
-            rv = xrdp_mm_egfx_send_planar_bitmap(self,
-                                                 self->wm->screen, &rect,
-                                                 self->egfx->surface_id, 0, 0);
+            rv = xrdp_mm_pipeline_planar_bitmap(self,
+                                                self->wm->screen, &rect,
+                                                self->egfx->surface_id, 0, 0);
         }
     }
     else
@@ -3961,11 +4224,11 @@ xrdp_mm_draw_dirty(struct xrdp_mm *self)
                 if (error == 0)
                 {
                     surface_id = index;
-                    rv = xrdp_mm_egfx_send_planar_bitmap(self,
-                                                         self->wm->screen,
-                                                         &rect,
-                                                         surface_id,
-                                                         mi->left, mi->top);
+                    rv = xrdp_mm_pipeline_planar_bitmap(self,
+                                                        self->wm->screen,
+                                                        &rect,
+                                                        surface_id,
+                                                        mi->left, mi->top);
                 }
             }
             xrdp_region_delete(mon_reg);
@@ -4568,13 +4831,7 @@ server_egfx_cmd(struct xrdp_mod *mod,
     enc->u.gfx.data_bytes = data_bytes;
     enc->shmem_ptr = data;
     enc->shmem_bytes = data_bytes;
-    /* insert into fifo for encoder thread to process */
-    tc_mutex_lock(mm->encoder->mutex);
-    fifo_add_item(mm->encoder->fifo_to_proc, enc);
-    tc_mutex_unlock(mm->encoder->mutex);
-    /* signal xrdp_encoder thread */
-    g_set_wait_obj(mm->encoder->xrdp_encoder_event_to_proc);
-    return 0;
+    return xrdp_mm_pipeline_send_cmd(mm, enc);
 }
 
 /*****************************************************************************/

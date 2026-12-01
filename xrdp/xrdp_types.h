@@ -443,6 +443,7 @@ struct xrdp_mm
     enum xrdp_egfx_flags egfx_flags;
     int gfx_delay_autologin;
     int mod_uses_wm_screen_for_gfx;
+    int login_frame_id;
     /* Whether a working h.264 library is loaded.
      * We check this at run-time, so that we can fall-back to GFX if
      * the H.264 library is installed incorrectly */

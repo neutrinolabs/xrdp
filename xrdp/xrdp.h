@@ -572,10 +572,14 @@ void
 xrdp_mm_efgx_add_dirty_region_to_planar_list(struct xrdp_mm *self,
         struct xrdp_region *dirty_region);
 int
-xrdp_mm_egfx_send_planar_bitmap(struct xrdp_mm *self,
-                                struct xrdp_bitmap *bitmap,
-                                struct xrdp_rect *rect,
-                                int surface_id, int x, int y);
+xrdp_mm_pipeline_frame_start(struct xrdp_mm *self, int frame_id, int timestamp);
+int
+xrdp_mm_pipeline_frame_end(struct xrdp_mm *self, int frame_id);
+int
+xrdp_mm_pipeline_planar_bitmap(struct xrdp_mm *self,
+                               struct xrdp_bitmap *bitmap,
+                               struct xrdp_rect *rect,
+                               int surface_id, int x, int y);
 
 /* xrdp_mm_cpp.c */
 
