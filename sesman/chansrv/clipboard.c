@@ -1393,7 +1393,8 @@ clipboard_process_clip_caps(struct stream *s, int clip_msg_status)
         in_uint16_le(s, lengthCapability);
         // Length capabiliy must be at least two uint16_t and cannot
         // extend beyond the end of the PDU
-        if (lengthCapability < (2 + 2) || !s_check_rem(s, lengthCapability))
+        if (lengthCapability < (2 + 2) ||
+                !s_check_rem(s, lengthCapability - (2 + 2)))
         {
             LOG(LOG_LEVEL_ERROR, "Bad length in CLIPRDR_CAPS_SET");
             return 1;
