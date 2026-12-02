@@ -306,6 +306,16 @@ ssl_rc4_info_create(void)
 void
 ssl_rc4_info_delete(void *rc4_info)
 {
+    if (rc4_info != NULL)
+    {
+        /* The RC4 key schedule is derived from the session key; clear it
+         * before freeing. OPENSSL_cleanse() is not removed by the compiler. */
+#if OPENSSL_VERSION_NUMBER < 0x30000000L
+        OPENSSL_cleanse(rc4_info, sizeof(RC4_KEY));
+#else
+        OPENSSL_cleanse(rc4_info, sizeof(struct rc4_data));
+#endif
+    }
     g_free(rc4_info);
 }
 
