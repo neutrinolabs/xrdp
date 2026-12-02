@@ -81,6 +81,11 @@ yum install xrdp
 
 `yum` is being replaced with `dnf`, so you may need to use `dnf` instead
 of `yum` in the above commands.
+### openSUSE
+
+```bash
+zypper install xrdp
+```
 
 ## Compiling
 
