@@ -306,6 +306,16 @@ ssl_rc4_info_create(void)
 void
 ssl_rc4_info_delete(void *rc4_info)
 {
+    if (rc4_info != NULL)
+    {
+        /* The RC4 key schedule is derived from the session key; clear it
+         * before freeing. OPENSSL_cleanse() is not removed by the compiler. */
+#if OPENSSL_VERSION_NUMBER < 0x30000000L
+        OPENSSL_cleanse(rc4_info, sizeof(RC4_KEY));
+#else
+        OPENSSL_cleanse(rc4_info, sizeof(struct rc4_data));
+#endif
+    }
     g_free(rc4_info);
 }
 
@@ -421,6 +431,10 @@ void
 ssl_sha1_info_delete(void *sha1_info)
 {
 #if OPENSSL_VERSION_NUMBER < 0x30000000L
+    if (sha1_info != NULL)
+    {
+        OPENSSL_cleanse(sha1_info, sizeof(SHA_CTX));
+    }
     g_free(sha1_info);
 #else
     EVP_MD_CTX_free((EVP_MD_CTX *)sha1_info);
@@ -501,6 +515,10 @@ void
 ssl_md5_info_delete(void *md5_info)
 {
 #if OPENSSL_VERSION_NUMBER < 0x30000000L
+    if (md5_info != NULL)
+    {
+        OPENSSL_cleanse(md5_info, sizeof(MD5_CTX));
+    }
     g_free(md5_info);
 #else
     EVP_MD_CTX_free((EVP_MD_CTX *)md5_info);
@@ -848,11 +866,14 @@ ssl_mod_exp(char *out, int out_len, const char *in, int in_len,
         rv = 0;
     }
 
-    BN_free(lin);
-    BN_free(lout);
-    BN_free(lexp);
+    BN_clear_free(lin);
+    BN_clear_free(lout);
+    BN_clear_free(lexp);
     BN_free(lmod);
     BN_CTX_free(ctx);
+    OPENSSL_cleanse(l_out, out_len);
+    OPENSSL_cleanse(l_in, in_len);
+    OPENSSL_cleanse(l_exp, exp_len);
     g_free(l_out);
     g_free(l_in);
     g_free(l_mod);
@@ -970,6 +991,7 @@ ssl_gen_key_xrdp1(int key_size_in_bits, const char *exp, int exp_len,
 #endif
     g_free(lexp);
     g_free(lmod);
+    OPENSSL_cleanse(lpri, pri_len);
     g_free(lpri);
     return error;
 }
