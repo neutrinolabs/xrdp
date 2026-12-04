@@ -29,6 +29,7 @@
 
 #include "sound.h"
 #include "thread_calls.h"
+#include "dechunker.h"
 #include "defines.h"
 #include "fifo.h"
 #include "xrdp_constants.h"
@@ -84,7 +85,6 @@ static int    g_best_time_diff = 0;
 
 
 static struct stream *g_stream_inp = NULL;
-static struct stream *g_stream_incoming_packet = NULL;
 
 #define MAX_BBUF_SIZE (1024 * 16)
 static char g_buffer[MAX_BBUF_SIZE];
@@ -392,8 +392,9 @@ sound_process_output_format(int aindex, int wFormatTag, int nChannels,
     0020 10 b1 02 00 04 00 10 00 00 00
 */
 
+// Parse CLIENT_AUDIO_VERSION_AND_FORMATS ([MS-RDPEA] 2.2.2.2)
 static int
-sound_process_output_formats(struct stream *s, int size)
+sound_process_output_formats(struct stream *s)
 {
     int num_formats;
     int index;
@@ -406,19 +407,25 @@ sound_process_output_formats(struct stream *s, int size)
     int cbSize;
     char *data;
 
-    if (size < 16)
+    // Check we've got the 5 32-bits words up to the start of the
+    // sndFormats
+    if (!s_check_rem(s, 20))
     {
         return 1;
     }
 
     in_uint8s(s, 14);
-    in_uint16_le(s, num_formats);
+    in_uint16_le(s, num_formats); // wNumberOfFormats
     in_uint8s(s, 4);
 
     if (num_formats > 0)
     {
         for (index = 0; index < num_formats; index++)
         {
+            if (!s_check_rem_and_log(s, 18, "Reading AUDIO_FORMAT"))
+            {
+                return 1;
+            }
             in_uint16_le(s, wFormatTag);
             in_uint16_le(s, nChannels);
             in_uint32_le(s, nSamplesPerSec);
@@ -426,6 +433,10 @@ sound_process_output_formats(struct stream *s, int size)
             in_uint16_le(s, nBlockAlign);
             in_uint16_le(s, wBitsPerSample);
             in_uint16_le(s, cbSize);
+            if (!s_check_rem_and_log(s, cbSize, "Reading AUDIO_FORMAT data"))
+            {
+                return 1;
+            }
             in_uint8p(s, data, cbSize);
             sound_process_output_format(index, wFormatTag, nChannels, nSamplesPerSec,
                                         nAvgBytesPerSec, nBlockAlign, wBitsPerSample,
@@ -989,7 +1000,7 @@ sound_send_close(void)
 /*****************************************************************************/
 /* from client */
 static int
-sound_process_training(struct stream *s, int size)
+sound_process_training(struct stream *s)
 {
     int time_diff;
 
@@ -1001,7 +1012,7 @@ sound_process_training(struct stream *s, int size)
 /*****************************************************************************/
 /* from client */
 static int
-sound_process_wave_confirm(struct stream *s, int size)
+sound_process_wave_confirm(struct stream *s)
 {
     int wTimeStamp;
     int cConfirmedBlockNo;
@@ -1011,6 +1022,10 @@ sound_process_wave_confirm(struct stream *s, int size)
     int acc;
 
     time = g_get_elapsed_ms();
+    if (!s_check_rem_and_log(s, 3, "Parsing SNDWAV_CONFIRM"))
+    {
+        return 1;
+    }
     in_uint16_le(s, wTimeStamp);
     in_uint8(s, cConfirmedBlockNo);
     time_diff = time - g_sent_time[cConfirmedBlockNo & 0xff];
@@ -1228,8 +1243,6 @@ sound_init(void)
 {
     LOG_DEVEL(LOG_LEVEL_INFO, "sound_init:");
 
-    g_stream_incoming_packet = NULL;
-
     /* init sound output */
     sound_send_server_output_formats();
     sound_start_sink_listener();
@@ -1311,51 +1324,98 @@ sound_deinit(void)
 /*****************************************************************************/
 
 /* data in from client ( client -> xrdp -> chansrv ) */
-
-int
-sound_data_in(struct stream *s, int chan_id, int chan_flags, int length,
-              int total_length)
+static int
+process_sound_data_pdu(struct stream *s)
 {
     int code;
-    int size;
-    int ok_to_free = 1;
-
-    if (!read_entire_packet(s, &g_stream_incoming_packet, chan_flags,
-                            length, total_length))
+    int body_size;
+    if (!s_check_rem_and_log(s, 4, "Reading sound data PDU"))
     {
-        return 0;
+        return 1;
     }
+    // Read RDPSND PDU Header (SNDPROLOG) [MS-RDPEA] 2.2.1
+    in_uint8(s, code);
+    in_uint8s(s, 1);
+    in_uint16_le(s, body_size);
 
-    in_uint8(g_stream_incoming_packet, code);
-    in_uint8s(g_stream_incoming_packet, 1);
-    in_uint16_le(g_stream_incoming_packet, size);
+    // [MS-RDPEA] 2.2.1: The body_size is the size of the data following
+    // the header, unless the code is SNDC_WAVE. We won't be receiving
+    // SNDC_WAVE, but we'll apply the check anyway
+    if (code != SNDC_WAVE)
+    {
+        if (!s_check_rem_and_log(s, body_size, "Parsing SNDPROLOG bodySize"))
+        {
+            return 1;
+        }
 
+        // Fold the body_size into the stream for ease of checking limits
+        s->end = s->p + body_size;
+    }
     switch (code)
     {
         case SNDC_WAVECONFIRM:
-            sound_process_wave_confirm(g_stream_incoming_packet, size);
+            sound_process_wave_confirm(s);
             break;
 
         case SNDC_TRAINING:
-            sound_process_training(g_stream_incoming_packet, size);
+            sound_process_training(s);
             break;
 
         case SNDC_FORMATS:
-            sound_process_output_formats(g_stream_incoming_packet, size);
+            sound_process_output_formats(s);
             break;
 
         default:
-            LOG_DEVEL(LOG_LEVEL_ERROR, "sound_data_in: unknown code %d size %d", code, size);
+            LOG_DEVEL(LOG_LEVEL_ERROR,
+                      "process_sound_data_pdu: unknown code %d size %d",
+                      code, body_size);
             break;
     }
 
-    if (ok_to_free && g_stream_incoming_packet)
+    return 0;
+}
+
+/*****************************************************************************/
+
+/* data in from client ( client -> xrdp -> chansrv ) */
+int
+sound_data_in(struct stream *s,
+              struct vc_dechunker *dc,
+              int chan_id, int chan_flags,
+              int total_length)
+{
+    int rv;
+    enum vc_dechunker_status dechunker_status;
+    struct stream *dc_s;
+    dechunker_status = vc_dechunker_process_chunk(
+                           dc, s, chan_flags, total_length);
+    switch (dechunker_status)
     {
-        xstream_free(g_stream_incoming_packet);
-        g_stream_incoming_packet = NULL;
+        case E_VC_INLINE_CHUNK:
+            rv = process_sound_data_pdu(s);
+            break;
+
+        case E_VC_IN_PROGRESS:
+            return 0;
+            break;
+
+        case E_VC_READY:
+            dc_s = vc_dechunker_get_stream(dc);
+            rv = process_sound_data_pdu(dc_s);
+            free_stream(dc_s);
+            break;
+
+        case E_VC_ERROR:
+            // Error has been logged
+            return 1;
+
+        default:
+            LOG(LOG_LEVEL_ERROR, "Dechunker returned unknown error %d",
+                (int)dechunker_status);
+            rv = 1;
     }
 
-    return 0;
+    return rv;
 }
 
 /*****************************************************************************/

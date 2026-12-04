@@ -24,6 +24,7 @@
 
 #include <inttypes.h>
 
+#include "explicit_bzero.h"
 #include "libxrdp.h"
 #include "ms-rdpbcgr.h"
 #include "log.h"
@@ -162,8 +163,28 @@ struct xrdp_sec *
 xrdp_sec_create(struct xrdp_rdp *owner, struct trans *trans)
 {
     struct xrdp_sec *self;
+    int nonpaged = 0;
 
-    self = (struct xrdp_sec *) g_malloc(sizeof(struct xrdp_sec), 1);
+    self = (struct xrdp_sec *)g_malloc_nonpaged(sizeof(struct xrdp_sec));
+    if (self != NULL)
+    {
+        nonpaged = 1;
+    }
+    else
+    {
+        self = (struct xrdp_sec *)malloc(sizeof(struct xrdp_sec));
+        if (self != NULL)
+        {
+            LOG(LOG_LEVEL_ERROR, "Unable to allocate xrdp_sec from "
+                "nonpaged storage. Using paged storage");
+        }
+        else
+        {
+            return NULL;
+        }
+    }
+    memset(self, '\0', sizeof(*self));
+    self->nonpaged = nonpaged;
     self->rdp_layer = owner;
     self->crypt_method = CRYPT_METHOD_NONE; /* set later */
     self->crypt_level = CRYPT_LEVEL_NONE;
@@ -184,6 +205,7 @@ xrdp_sec_delete(struct xrdp_sec *self)
     {
         return;
     }
+    int nonpaged = self->nonpaged;
 
     xrdp_channel_delete(self->chan_layer);
     xrdp_mcs_delete(self->mcs_layer);
@@ -196,8 +218,15 @@ xrdp_sec_delete(struct xrdp_sec *self)
     g_free(self->client_mcs_data.data);
     g_free(self->server_mcs_data.data);
     /* Crypto information must always be cleared */
-    g_memset(self, 0, sizeof(struct xrdp_sec));
-    g_free(self);
+    explicit_bzero(self, sizeof(struct xrdp_sec));
+    if (nonpaged)
+    {
+        g_free_nonpaged(self, sizeof(*self));
+    }
+    else
+    {
+        g_free(self);
+    }
 }
 
 /*****************************************************************************/
@@ -1189,7 +1218,7 @@ xrdp_sec_recv_fastpath(struct xrdp_sec *self, struct stream *s)
                 return 1;
             }
         }
-        else
+        else if (self->crypt_level > CRYPT_LEVEL_NONE)
         {
             if (!s_check_rem_and_log(s, 8,
                                      "Parsing [MS-RDPBCGR] TS_FP_INPUT_PDU dataSignature"))
@@ -1205,6 +1234,15 @@ xrdp_sec_recv_fastpath(struct xrdp_sec *self, struct stream *s)
                 LOG(LOG_LEVEL_ERROR, "MAC checksum error for FP-non-FIPS PDU");
                 return 1;
             }
+        }
+        else
+        {
+            /* Client asserted FASTPATH_INPUT_ENCRYPTED but no RDP-layer
+             * crypto was negotiated (e.g. TLS). Reject rather than
+             * dereferencing an uncreated RC4 context. */
+            LOG(LOG_LEVEL_ERROR, "Client set FASTPATH_INPUT_ENCRYPTED with "
+                "crypt_level %d; rejecting PDU", self->crypt_level);
+            return 1;
         }
     }
 

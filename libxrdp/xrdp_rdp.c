@@ -22,6 +22,7 @@
 #include <config_ac.h>
 #endif
 
+#include "explicit_bzero.h"
 #include "libxrdp.h"
 #include "ms-rdpbcgr.h"
 #include "log.h"
@@ -367,10 +368,30 @@ xrdp_rdp_detect_cpu(void)
 struct xrdp_rdp *
 xrdp_rdp_create(struct xrdp_session *session, struct trans *trans)
 {
-    struct xrdp_rdp *self = (struct xrdp_rdp *)NULL;
+    struct xrdp_rdp *self;
+    int nonpaged = 0;
 
     LOG_DEVEL(LOG_LEVEL_TRACE, "in xrdp_rdp_create");
-    self = (struct xrdp_rdp *)g_malloc(sizeof(struct xrdp_rdp), 1);
+    self = (struct xrdp_rdp *)g_malloc_nonpaged(sizeof(struct xrdp_rdp));
+    if (self != NULL)
+    {
+        nonpaged = 1;
+    }
+    else
+    {
+        self = (struct xrdp_rdp *)malloc(sizeof(struct xrdp_rdp));
+        if (self != NULL)
+        {
+            LOG(LOG_LEVEL_ERROR, "Unable to allocate xrdp_rdp from "
+                "nonpaged storage. Using paged storage");
+        }
+        else
+        {
+            return NULL;
+        }
+    }
+    memset(self, '\0', sizeof(*self));
+    self->nonpaged = nonpaged;
     self->session = session;
     self->share_id = 66538;
     /* read ini settings */
@@ -409,14 +430,24 @@ xrdp_rdp_delete(struct xrdp_rdp *self)
     {
         return;
     }
+    int nonpaged = self->nonpaged;
 
     xrdp_sec_delete(self->sec_layer);
     mppc_enc_free(self->mppc_enc);
 #if defined(XRDP_NEUTRINORDP)
     rfx_context_free((RFX_CONTEXT *)(self->rfx_enc));
 #endif
+    explicit_bzero(self->client_info.password,
+                   sizeof(self->client_info.password));
     g_free(self->client_info.tls_ciphers);
-    g_free(self);
+    if (nonpaged)
+    {
+        g_free_nonpaged(self, sizeof(*self));
+    }
+    else
+    {
+        g_free(self);
+    }
 }
 
 /*****************************************************************************/

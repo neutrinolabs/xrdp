@@ -93,24 +93,38 @@ struct xrdp_wm *
 xrdp_wm_create(struct xrdp_process *owner,
                struct xrdp_client_info *client_info)
 {
-    struct xrdp_wm *self = (struct xrdp_wm *)NULL;
+    struct xrdp_wm *self;
     char event_name[256];
-    int pid = 0;
-
-    /* initialize (zero out) local variables: */
-    g_memset(event_name, 0, sizeof(char) * 256);
+    int pid;
 
     self = (struct xrdp_wm *)g_malloc(sizeof(struct xrdp_wm), 1);
+    if (self == NULL)
+    {
+        LOG(LOG_LEVEL_ERROR, "Can't allocate xrdp window manager");
+        return self;
+    }
     self->client_info = client_info;
     self->screen = xrdp_bitmap_create(client_info->display_sizes.session_width,
                                       client_info->display_sizes.session_height,
                                       client_info->bpp,
                                       WND_TYPE_SCREEN, self);
+    if (self->screen == NULL)
+    {
+        LOG(LOG_LEVEL_ERROR, "Can't allocate xrdp main screen (%dx%dx%d)",
+            client_info->display_sizes.session_width,
+            client_info->display_sizes.session_height,
+            client_info->bpp);
+        g_free(self);
+        self = NULL;
+        return self;
+    }
+
     self->screen->wm = self;
     self->pro_layer = owner;
     self->session = owner->session;
     pid = g_getpid();
-    g_snprintf(event_name, 255, "xrdp_%8.8x_wm_login_state_event_%8.8x",
+    g_snprintf(event_name, sizeof(event_name),
+               "xrdp_%8.8x_wm_login_state_event_%8.8x",
                pid, owner->session_id);
     LOG(LOG_LEVEL_DEBUG, "%s", event_name);
     self->login_state_event = g_create_wait_obj(event_name);
@@ -299,6 +313,11 @@ xrdp_wm_pointer(struct xrdp_wm *self, char *data, char *mask, int x, int y,
     int bytes;
     struct xrdp_pointer_item *pointer_item;
 
+    if (width <= 0 || width > 96 || height <= 0 || height > 96)
+    {
+        LOG(LOG_LEVEL_ERROR, "Bad pointer size (%dx%d)", width, height);
+        return 1;
+    }
     if (bpp == 0)
     {
         bpp = 24;

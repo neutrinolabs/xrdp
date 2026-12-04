@@ -313,46 +313,51 @@ ssl_rc4_info_delete(void *rc4_info)
 void
 ssl_rc4_set_key(void *rc4_info, const char *key, int len)
 {
+    if (rc4_info != NULL)
+    {
 #if OPENSSL_VERSION_NUMBER < 0x30000000L
-    RC4_set_key((RC4_KEY *)rc4_info, len, (tui8 *)key);
+        RC4_set_key((RC4_KEY *)rc4_info, len, (tui8 *)key);
 #else
-    unsigned char *S = ((struct rc4_data *)rc4_info)->S;
-    int i;
-    int j = 0;
-    unsigned char t;
-    for (i = 0 ; i < 256; ++i)
-    {
-        S[i] = i;
-    }
-    for (i = 0 ; i < 256; ++i)
-    {
-        j = (j + S[i] + key[i % len]) & 0xff;
-        t = S[i];
-        S[i] = S[j];
-        S[j] = t;
-    }
-    ((struct rc4_data *)rc4_info)->i = 0;
-    ((struct rc4_data *)rc4_info)->j = 0;
+        unsigned char *S = ((struct rc4_data *)rc4_info)->S;
+        int i;
+        int j = 0;
+        unsigned char t;
+        for (i = 0 ; i < 256; ++i)
+        {
+            S[i] = i;
+        }
+        for (i = 0 ; i < 256; ++i)
+        {
+            j = (j + S[i] + key[i % len]) & 0xff;
+            t = S[i];
+            S[i] = S[j];
+            S[j] = t;
+        }
+        ((struct rc4_data *)rc4_info)->i = 0;
+        ((struct rc4_data *)rc4_info)->j = 0;
 #endif
+    }
 }
 
 /*****************************************************************************/
 void
 ssl_rc4_crypt(void *rc4_info, char *data, int len)
 {
+    if (rc4_info != NULL)
+    {
 #if OPENSSL_VERSION_NUMBER < 0x30000000L
-    RC4((RC4_KEY *)rc4_info, len, (tui8 *)data, (tui8 *)data);
+        RC4((RC4_KEY *)rc4_info, len, (tui8 *)data, (tui8 *)data);
 #else
-    unsigned char *S = ((struct rc4_data *)rc4_info)->S;
-    int i = ((struct rc4_data *)rc4_info)->i;
-    int j = ((struct rc4_data *)rc4_info)->j;
-    unsigned char *p = (unsigned char *)data;
-    unsigned char t;
-    unsigned char k;
+        unsigned char *S = ((struct rc4_data *)rc4_info)->S;
+        int i = ((struct rc4_data *)rc4_info)->i;
+        int j = ((struct rc4_data *)rc4_info)->j;
+        unsigned char *p = (unsigned char *)data;
+        unsigned char t;
+        unsigned char k;
 
-    /*
-     * Do some loop-unrolling for performance. Here are the steps
-     * for each byte */
+        /*
+         * Do some loop-unrolling for performance. Here are the steps
+         * for each byte */
 #define RC4_ROUND \
     i = (i + 1) & 0xff; \
     j = (j + S[i]) & 0xff; \
@@ -362,26 +367,27 @@ ssl_rc4_crypt(void *rc4_info, char *data, int len)
     k = S[(S[i] + S[j]) & 0xff]; \
     *p++ ^= k
 
-    while (len >= 8)
-    {
-        RC4_ROUND;
-        RC4_ROUND;
-        RC4_ROUND;
-        RC4_ROUND;
-        RC4_ROUND;
-        RC4_ROUND;
-        RC4_ROUND;
-        RC4_ROUND;
-        len -= 8;
-    }
-    while (len-- > 0)
-    {
-        RC4_ROUND;
-    }
+        while (len >= 8)
+        {
+            RC4_ROUND;
+            RC4_ROUND;
+            RC4_ROUND;
+            RC4_ROUND;
+            RC4_ROUND;
+            RC4_ROUND;
+            RC4_ROUND;
+            RC4_ROUND;
+            len -= 8;
+        }
+        while (len-- > 0)
+        {
+            RC4_ROUND;
+        }
 
-    ((struct rc4_data *)rc4_info)->i = i;
-    ((struct rc4_data *)rc4_info)->j = j;
+        ((struct rc4_data *)rc4_info)->i = i;
+        ((struct rc4_data *)rc4_info)->j = j;
 #endif
+    }
 }
 
 /* sha1 stuff */

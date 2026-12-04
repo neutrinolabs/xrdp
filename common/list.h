@@ -162,4 +162,20 @@ list_add_strdup(struct list *self, const char *str);
 int
 list_add_strdup_multi(struct list *self, ...);
 
+/**
+ * Erases strings from a string list
+ *
+ * Used to securely erase list member contents which may contain sensitive
+ * strings.
+ *
+ * All list elements must be writeable strings (not necessarily
+ * on the stack)
+ *
+ * No memory is freed by this operation. After making this call, use
+ * list_clear() / list_delete() as appropriate.
+ */
+void
+list_erase_strings(struct list *self);
+
+
 #endif

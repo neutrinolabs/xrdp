@@ -29,6 +29,7 @@
 #endif
 
 #include "arch.h"
+#include "explicit_bzero.h"
 #include "sesman_auth.h"
 #include "os_calls.h"
 
@@ -74,7 +75,7 @@ auth_userpass(const char *const_user, const char *const_pass,
 {
     /* Need a non-NULL pointer to return to indicate success */
     static struct auth_info success = {0};
-    enum scp_login_status status;
+    enum scp_login_status status = E_SCP_LOGIN_NOT_AUTHENTICATED;
 
     // auth_userokay is not const-correct. See usr.sbin/smtpd/smtpd.c in
     // the OpenBSD source tree for this workaround
@@ -87,12 +88,15 @@ auth_userpass(const char *const_user, const char *const_pass,
 
     if (auth_userokay(user, NULL, type, pass))
     {
-        status = E_SCP_LOGIN_OK;
+        // GHSA-3rww-h298-82rx : Disallow empty passwords
+        if (pass[0] != '\0')
+        {
+            status = E_SCP_LOGIN_OK;
+        }
     }
-    else
-    {
-        status = E_SCP_LOGIN_NOT_AUTHENTICATED;
-    }
+
+    // CVE-2026-77592. Remove password from stack frame before returning
+    explicit_bzero(pass, sizeof(pass));
 
     if (errorcode != NULL)
     {
@@ -157,12 +161,6 @@ auth_check_pwd_chg(const char *user)
 
 int
 auth_change_pwd(const char *user, const char *newpwd)
-{
-    return 0;
-}
-
-int
-auth_stop_session(struct auth_info *auth_info)
 {
     return 0;
 }

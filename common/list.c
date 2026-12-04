@@ -26,6 +26,7 @@
 #include <stdarg.h>
 
 #include "arch.h"
+#include "explicit_bzero.h"
 #include "os_calls.h"
 #include "string_calls.h"
 #include "list.h"
@@ -404,4 +405,22 @@ split_string_into_list(const char *str, char character)
         }
     }
     return result;
+}
+
+/******************************************************************************/
+void
+list_erase_strings(struct list *self)
+{
+    if (self != 0)
+    {
+        int i;
+        for (i = 0; i < self->count; ++i)
+        {
+            char *str = (char *)self->items[i];
+            if (str != NULL)
+            {
+                explicit_bzero(str, strlen(str));
+            }
+        }
+    }
 }

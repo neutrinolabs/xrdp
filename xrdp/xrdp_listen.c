@@ -111,8 +111,26 @@ xrdp_listen_delete(struct xrdp_listen *self)
 static int
 xrdp_listen_add_pro(struct xrdp_listen *self, struct xrdp_process *process)
 {
-    list_add_item(self->process_list, (tbus)process);
-    return 0;
+    int rv = 1;
+    if (self->process_list->count >= self->startup_params->max_threads)
+    {
+        LOG(LOG_LEVEL_ERROR, "Max thread count reached");
+    }
+    else
+    {
+        if (!list_add_item(self->process_list, (tbus)process))
+        {
+            LOG(LOG_LEVEL_ERROR, "No memory to add thread process");
+        }
+        else
+        {
+            LOG(LOG_LEVEL_INFO, "Process threads active: %d/%d",
+                self->process_list->count,
+                self->startup_params->max_threads);
+            rv = 0;
+        }
+    }
+    return rv;
 }
 
 /*****************************************************************************/
@@ -132,6 +150,9 @@ xrdp_listen_delete_done_pro(struct xrdp_listen *self)
             {
                 xrdp_process_delete(pro);
                 list_remove_item(self->process_list, i);
+                LOG(LOG_LEVEL_INFO, "Process threads active: %d/%d",
+                    self->process_list->count,
+                    self->startup_params->max_threads);
             }
         }
     }
@@ -694,6 +715,7 @@ xrdp_listen_fork(struct xrdp_listen *self, struct trans *server_trans)
     if (pid == 0)
     {
         /* child */
+
         /* recreate some main globals */
         xrdp_child_fork();
         /* recreate the process done wait object, not used in fork mode */
@@ -708,13 +730,20 @@ xrdp_listen_fork(struct xrdp_listen *self, struct trans *server_trans)
         }
         list_delete(self->trans_list);
         self->trans_list = NULL;
-        /* new connect instance */
-        process = xrdp_process_create(self, 0);
-        process->server_trans = server_trans;
-        g_process = process;
-        xrdp_process_run(0);
-        tc_sem_dec(g_process_sem);
-        xrdp_process_delete(process);
+        // Reserve resources while we have privilege to do so
+        libxrdp_priv_preinit(1);
+
+        /* Drop privileges so we can't affect the parent */
+        if (xrdp_drop_privileges(self->startup_params, 0) == 0)
+        {
+            /* new connect instance */
+            process = xrdp_process_create(self, 0);
+            process->server_trans = server_trans;
+            g_process = process;
+            xrdp_process_run(0);
+            tc_sem_dec(g_process_sem);
+            xrdp_process_delete(process);
+        }
         /* mark this process to exit */
         g_set_term(1);
         return 1;
@@ -730,33 +759,36 @@ xrdp_listen_fork(struct xrdp_listen *self, struct trans *server_trans)
 int
 xrdp_listen_conn_in(struct trans *self, struct trans *new_self)
 {
-    struct xrdp_process *process;
     struct xrdp_listen *lis;
+    int rv = 0;
 
     lis = (struct xrdp_listen *)(self->callback_data);
 
     if (lis->startup_params->fork)
     {
         list_add_item(lis->fork_list, (intptr_t) new_self);
-        return 0;
-    }
-
-    process = xrdp_process_create(lis, lis->pro_done_event);
-
-    if (xrdp_listen_add_pro(lis, process) == 0)
-    {
-        /* start thread */
-        process->server_trans = new_self;
-        g_process = process;
-        tc_thread_create(xrdp_process_run, 0);
-        tc_sem_dec(g_process_sem); /* this will wait */
     }
     else
     {
-        xrdp_process_delete(process);
+        struct xrdp_process *process;
+        process = xrdp_process_create(lis, lis->pro_done_event);
+
+        if (xrdp_listen_add_pro(lis, process) == 0)
+        {
+            /* start thread */
+            process->server_trans = new_self;
+            g_process = process;
+            tc_thread_create(xrdp_process_run, 0);
+            tc_sem_dec(g_process_sem); /* this will wait */
+        }
+        else
+        {
+            xrdp_process_delete(process);
+            rv = 1; // Caller closes connection
+        }
     }
 
-    return 0;
+    return rv;
 }
 
 /*****************************************************************************/

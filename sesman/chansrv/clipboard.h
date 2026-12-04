@@ -23,9 +23,13 @@
 #include "arch.h"
 #include "parse.h"
 
+struct vc_dechunker;
+
 int clipboard_init(void);
 int clipboard_deinit(void);
-int clipboard_data_in(struct stream *s, int chan_id, int chan_flags, int length, int total_length);
+int clipboard_data_in(struct stream *s,
+                      struct vc_dechunker *dc,
+                      int chan_id, int chan_flags, int total_length);
 int clipboard_xevent(void *xevent);
 
 #endif

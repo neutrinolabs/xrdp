@@ -2,8 +2,13 @@
 ; xrdp.ini file version number
 ini_version=1
 
-; fork a new process for each incoming connection
+; fork a new process for each incoming connection.
+; Only change this setting if you know what you are doing, as you
+; may compromise the safety of the system. See xrdp.ini(5) for details.
 fork=true
+
+; In forking mode, maximum number of spawned threads
+#max_threads=10
 
 ; Optional modern pre-session UI (requires --enable-lvgl).
 ; Legacy remains the default. See docs/lvgl.md for dependencies.

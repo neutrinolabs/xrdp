@@ -84,9 +84,9 @@ static struct xr_wave_format_ex *g_server_formats[] =
     NULL
 };
 
-static struct xr_wave_format_ex **g_client_formats = NULL;
-
-static int g_current_format = 0; /* index in g_client_formats */
+static struct xr_wave_format_ex *g_client_formats = NULL;
+static unsigned int g_num_client_formats = 0;
+static unsigned int g_current_format = 0; /* index in g_client_formats */
 
 /*****************************************************************************/
 
@@ -112,21 +112,17 @@ audin_wave_format_tag_to_str(int tag)
 static int
 cleanup_client_formats(void)
 {
-    int index;
-
-    if (g_client_formats == NULL)
+    if (g_client_formats != NULL)
     {
-        return 0;
+        unsigned int index;
+        for (index = 0; index < g_num_client_formats; ++index)
+        {
+            g_free(g_client_formats[index].data);
+        }
+        g_free(g_client_formats);
+        g_client_formats = NULL;
     }
-    index = 0;
-    while (g_client_formats[index] != NULL)
-    {
-        g_free(g_client_formats[index]->data);
-        g_free(g_client_formats[index]);
-        index++;
-    }
-    g_free(g_client_formats);
-    g_client_formats = NULL;
+    g_num_client_formats = 0;
     return 0;
 }
 
@@ -198,35 +194,38 @@ audin_send_formats(int chan_id)
 static int
 audin_send_open(int chan_id)
 {
-    int error;
+    int error = 1;
     int bytes;
     struct stream *s;
-    struct xr_wave_format_ex *wf = g_client_formats[g_current_format];
-
-    LOG_DEVEL(LOG_LEVEL_INFO, "audin_send_open:");
-    make_stream(s);
-    /* wf->cbSize was checked when the format was received */
-    init_stream(s, wf->cbSize + 64);
-
-    out_uint8(s, MSG_SNDIN_OPEN);
-    out_uint32_le(s, 2048); /* FramesPerPacket */
-    out_uint32_le(s, g_current_format); /* initialFormat */
-    out_uint16_le(s, wf->wFormatTag);
-    out_uint16_le(s, wf->nChannels);
-    out_uint32_le(s, wf->nSamplesPerSec);
-    out_uint32_le(s, wf->nAvgBytesPerSec);
-    out_uint16_le(s, wf->nBlockAlign);
-    out_uint16_le(s, wf->wBitsPerSample);
-    bytes = wf->cbSize;
-    out_uint16_le(s, bytes);
-    if (bytes > 0)
+    if (g_client_formats != NULL && g_current_format < g_num_client_formats)
     {
-        out_uint8p(s, wf->data, bytes);
+        struct xr_wave_format_ex *wf = &g_client_formats[g_current_format];
+
+        LOG_DEVEL(LOG_LEVEL_INFO, "audin_send_open:");
+        make_stream(s);
+        /* wf->cbSize was checked when the format was received */
+        init_stream(s, wf->cbSize + 64);
+
+        out_uint8(s, MSG_SNDIN_OPEN);
+        out_uint32_le(s, 2048); /* FramesPerPacket */
+        out_uint32_le(s, g_current_format); /* initialFormat */
+        out_uint16_le(s, wf->wFormatTag);
+        out_uint16_le(s, wf->nChannels);
+        out_uint32_le(s, wf->nSamplesPerSec);
+        out_uint32_le(s, wf->nAvgBytesPerSec);
+        out_uint16_le(s, wf->nBlockAlign);
+        out_uint16_le(s, wf->wBitsPerSample);
+        bytes = wf->cbSize;
+        out_uint16_le(s, bytes);
+        if (bytes > 0)
+        {
+            out_uint8p(s, wf->data, bytes);
+        }
+        s_mark_end(s);
+        bytes = (int) (s->end - s->data);
+        error = chansrv_drdynvc_data(chan_id, s->data, bytes);
+        free_stream(s);
     }
-    s_mark_end(s);
-    bytes = (int) (s->end - s->data);
-    error = chansrv_drdynvc_data(chan_id, s->data, bytes);
-    free_stream(s);
     return error;
 }
 
@@ -248,32 +247,60 @@ audin_process_version(int chan_id, struct stream *s)
 }
 
 /*****************************************************************************/
+/*
+ * See [MS-RDPEAI] 2.2.2.2
+ */
 static int
 audin_process_formats(int chan_id, struct stream *s)
 {
-    int index;
-    int num_formats;
+    unsigned int index;
+    uint32_t num_formats;
+    uint32_t size_formats_packet;
     struct xr_wave_format_ex *wf;
 
     LOG_DEVEL(LOG_LEVEL_INFO, "audin_process_formats:");
     cleanup_client_formats();
     if (!s_check_rem(s, 8))
     {
-        LOG_DEVEL(LOG_LEVEL_ERROR, "audin_process_formats: parse error");
-        return 1;
+        goto parse_error;
     }
     in_uint32_le(s, num_formats);
-    in_uint8s(s, 4); /* cbSizeFormatsPacket */
-    g_client_formats = g_new0(struct xr_wave_format_ex *, num_formats + 1);
+    in_uint32_le(s, size_formats_packet); // cbSizeFormatsPacket
+    // Correct for the header length stored in size_formats_packet
+    size_formats_packet -= (1 + 4 + 4);
+    if (!s_check_rem(s, size_formats_packet))
+    {
+        // cbSizeFormatsPacket extends beyond the end of the PDU
+        goto parse_error;
+    }
+    // Fold the size_formats_packet into the stream end so we can use
+    // the usual stream end checks as we parse the packet.
+    s->end = s->p + size_formats_packet;
+    // cbSizeFormatsPacket gives us an upper bound on num_formats, as
+    // each format is at least 18 bytes. So num_formats cannot exceed
+    // (cbSizeFormatsPacket / 18). We use this check to bound our
+    // memory allocation
+    if (num_formats > size_formats_packet / 18)
+    {
+        goto parse_error;
+    }
+    if (num_formats == 0)
+    {
+        // Avoid requesting a memory allocation of zero length
+        g_client_formats = g_new0(struct xr_wave_format_ex, 1);
+    }
+    else
+    {
+        g_client_formats = g_new0(struct xr_wave_format_ex, num_formats);
+    }
+    g_num_client_formats = num_formats;
     for (index = 0; index < num_formats; index++)
     {
         if (!s_check_rem(s, 18))
         {
-            LOG_DEVEL(LOG_LEVEL_ERROR, "audin_process_formats: parse error");
-            return 1;
+            goto parse_error;
         }
-        wf = g_new0(struct xr_wave_format_ex, 1);
-        g_client_formats[index] = wf;
+        wf = &g_client_formats[index];
         in_uint16_le(s, wf->wFormatTag);
         in_uint16_le(s, wf->nChannels);
         in_uint32_le(s, wf->nSamplesPerSec);
@@ -296,15 +323,17 @@ audin_process_formats(int chan_id, struct stream *s)
         {
             if (!s_check_rem(s, wf->cbSize))
             {
-                LOG_DEVEL(LOG_LEVEL_ERROR, "audin_process_formats: parse error");
-                return 1;
+                goto parse_error;
             }
             wf->data = g_new0(uint8_t, wf->cbSize);
             in_uint8a(s, wf->data, wf->cbSize);
         }
     }
-    audin_send_open(chan_id);
-    return 0;
+    return audin_send_open(chan_id);
+
+parse_error:
+    LOG(LOG_LEVEL_ERROR, "audin_process_formats: parse error");
+    return 1;
 }
 
 /*****************************************************************************/
@@ -355,16 +384,26 @@ audin_process_data(int chan_id, struct stream *s)
 static int
 audin_process_format_change(int chan_id, struct stream *s)
 {
+    int error = 1;
     LOG_DEVEL(LOG_LEVEL_INFO, "audin_process_format_change:");
     if (!s_check_rem(s, 4))
     {
         LOG_DEVEL(LOG_LEVEL_ERROR, "audin_process_format_change: parse error");
-        return 1;
     }
-    in_uint32_le(s, g_current_format);
-    LOG_DEVEL(LOG_LEVEL_INFO, "audin_process_format_change: g_current_format %d",
-              g_current_format);
-    return 0;
+    else
+    {
+        unsigned int format;
+        in_uint32_le(s, format);
+        if (format < g_num_client_formats)
+        {
+            g_current_format = format;
+            LOG_DEVEL(LOG_LEVEL_INFO,
+                      "audin_process_format_change: g_current_format %d",
+                      g_current_format);
+            error = 0;
+        }
+    }
+    return error;
 }
 
 /*****************************************************************************/

@@ -46,6 +46,11 @@
 #define MAX_PART_SIZE 0xFFFF
 #define PACKET_COMPR_TYPE_RDP8 0x04 /* MS-RDPEGFX 2.2.5.3 */
 
+// Sanity limit on the number of RDPGFX_CAPSET structures in a
+// RDPGFX_CAPS_ADVERTISE_PDU ([MS-RDPEGFX] 2.2.2.18. The document
+// itself suggests no limit
+#define MAX_CAPSSETCOUNT 1024
+
 /******************************************************************************/
 int
 xrdp_egfx_send_data(struct xrdp_egfx *egfx, const char *data, int bytes)
@@ -792,14 +797,14 @@ static int
 xrdp_egfx_process_capsadvertise(struct xrdp_egfx *egfx, struct stream *s)
 {
     int index;
-    int capsSetCount;
-    int caps_count;
+    int capsSetCount = 0;
+    int caps_count = 0;
     int version;
-    int capsDataLength;
+    uint32_t capsDataLength; // unsigned to avoid negative value injection
     int flags;
     char *holdp;
-    int *versions;
-    int *flagss;
+    int versions[MAX_CAPSSETCOUNT];
+    int flagss[MAX_CAPSSETCOUNT];
     int rv = 0;
 
     LOG(LOG_LEVEL_TRACE, "xrdp_egfx_process_capsadvertise:");
@@ -807,15 +812,11 @@ xrdp_egfx_process_capsadvertise(struct xrdp_egfx *egfx, struct stream *s)
     {
         return 0;
     }
-    in_uint16_le(s, capsSetCount);
-    if ((capsSetCount < 1) || (capsSetCount > 1024))
+    if (s_check_rem(s, 2))
     {
-        return 1;
+        in_uint16_le(s, capsSetCount);
     }
-    caps_count = 0;
-    versions = g_new(int, capsSetCount);
-    flagss = g_new(int, capsSetCount);
-    if (versions == NULL || flagss == NULL)
+    if ((capsSetCount < 1) || (capsSetCount > MAX_CAPSSETCOUNT))
     {
         rv = 1;
     }
@@ -851,8 +852,6 @@ xrdp_egfx_process_capsadvertise(struct xrdp_egfx *egfx, struct stream *s)
     {
         egfx->caps_advertise(egfx->user, caps_count, versions, flagss);
     }
-    g_free(versions);
-    g_free(flagss);
     return rv;
 }
 
@@ -871,22 +870,27 @@ xrdp_egfx_process(struct xrdp_egfx *egfx, struct stream *s)
     error = 0;
     while (s_check_rem(s, 8))
     {
-        holdp = s->p;
-        holdend = s->end;
+        // Read the RDPGFX_HEADER
         in_uint16_le(s, cmdId);
         in_uint16_le(s, flags);
         in_uint32_le(s, pduLength);
-        s->end = holdp + pduLength;
         LOG(LOG_LEVEL_TRACE, "xrdp_egfx_process: cmdId 0x%x flags %d"
             " pduLength %d", cmdId, flags, pduLength);
-        if (pduLength < 8)
+        // Correct the pduLength field for the size of the header,
+        // keeping the value +ve.
+        pduLength = (pduLength < 8) ? INT_MAX : pduLength - 8;
+
+        // Check the passed length is within the overall stream
+        if (!s_check_rem(s, pduLength))
         {
             return 1;
         }
-        if (!s_check_rem(s, pduLength - 8))
-        {
-            return 1;
-        }
+        // Save s->p and s>end for the next message, and temporarily
+        // restrict s->end to the end of this message.
+        holdp = s->p + pduLength;
+        holdend = s->end;
+        s->end = holdp;
+
         switch (cmdId)
         {
             case XR_RDPGFX_CMDID_FRAMEACKNOWLEDGE:
@@ -915,7 +919,8 @@ xrdp_egfx_process(struct xrdp_egfx *egfx, struct stream *s)
             LOG(LOG_LEVEL_DEBUG, "xrdp_egfx_process: error %d", error);
             return error;
         }
-        s->p = holdp + pduLength;
+        // Move the stream past the processed message
+        s->p = holdp;
         s->end = holdend;
     }
     return error;
