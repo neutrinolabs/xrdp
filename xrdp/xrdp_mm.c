@@ -24,6 +24,7 @@
 #include "xrdp.h"
 #include "log.h"
 #include "string_calls.h"
+#include "explicit_bzero.h"
 #include "guid.h"
 #include "ms-rdpedisp.h"
 #include "ms-rdpbcgr.h"
@@ -188,6 +189,7 @@ xrdp_mm_delete(struct xrdp_mm *self)
     trans_delete(self->sesman_trans);
     self->sesman_trans = 0;
     list_delete(self->login_names);
+    list_erase_strings(self->login_values); // Mat contain sensitive info
     list_delete(self->login_values);
     list_delete(self->resize_queue);
     g_free(self->resize_data);
@@ -922,15 +924,18 @@ xrdp_mm_process_rail_update_window_text(struct xrdp_mm *self, struct stream *s)
     int flags;
     int rv;
     int window_id;
-    struct rail_window_state_order rwso;
+    struct rail_window_state_order rwso = {0};
 
     LOG(LOG_LEVEL_DEBUG, "xrdp_mm_process_rail_update_window_text:");
+    if (!s_check_rem_and_log(s, 12, "Parsing RAIL update window text header"))
+    {
+        return 1;
+    }
     in_uint32_le(s, window_id);
     in_uint32_le(s, flags);
-    LOG(LOG_LEVEL_DEBUG, "  update window title info: 0x%8.8x", window_id);
-
-    g_memset(&rwso, 0, sizeof(rwso));
     in_uint32_le(s, size); /* title size */
+
+    LOG(LOG_LEVEL_DEBUG, "  update window title info: 0x%8.8x", window_id);
     if (size < 0 || !s_check_rem(s, size))
     {
         LOG(LOG_LEVEL_ERROR, "%s : invalid window text size %d",
@@ -963,30 +968,31 @@ xrdp_mm_process_rail_update_window_text(struct xrdp_mm *self, struct stream *s)
 static int
 xrdp_mm_process_rail_drawing_orders(struct xrdp_mm *self, struct stream *s)
 {
-    int order_type;
-    int rv;
-
-    rv = 0;
-    in_uint32_le(s, order_type);
-
-    switch (order_type)
+    // Check the order_type is present in the stream
+    int rv = !s_check_rem_and_log(s, 4, "Parsing RAIL drawing order_type");
+    if (rv == 0)
     {
-        case 2: /* create_window */
-            xrdp_mm_process_rail_create_window(self, s);
-            break;
-        case 4: /* destroy_window */
-            xrdp_mm_process_rail_destroy_window(self, s);
-            break;
-        case 6: /* show_window */
-            rv = xrdp_mm_process_rail_show_window(self, s);
-            break;
-        case 8: /* update title info */
-            rv = xrdp_mm_process_rail_update_window_text(self, s);
-            break;
-        default:
-            break;
-    }
+        int order_type;
+        in_uint32_le(s, order_type);
 
+        switch (order_type)
+        {
+            case 2: /* create_window */
+                xrdp_mm_process_rail_create_window(self, s);
+                break;
+            case 4: /* destroy_window */
+                xrdp_mm_process_rail_destroy_window(self, s);
+                break;
+            case 6: /* show_window */
+                rv = xrdp_mm_process_rail_show_window(self, s);
+                break;
+            case 8: /* update title info */
+                rv = xrdp_mm_process_rail_update_window_text(self, s);
+                break;
+            default:
+                break;
+        }
+    }
     return rv;
 }
 
@@ -1704,14 +1710,33 @@ dynamic_monitor_data(intptr_t id, int chan_id, struct stream *s)
         return error;
     }
 
+    if (!s_check_rem_and_log(s, 4 + 4,
+                             "Parsing DISPLAYCONTROL_HEADER"))
+    {
+        return 1;
+    }
     in_uint32_le(s, msg_type);
     in_uint32_le(s, msg_length);
     LOG_DEVEL(LOG_LEVEL_DEBUG,
               "dynamic_monitor_data: msg_type %d msg_length %d",
               msg_type, msg_length);
 
-    if (msg_type != DISPLAYCONTROL_PDU_TYPE_MONITOR_LAYOUT
-            && msg_length >= 0)
+    // [MS-RDPEDISP] 2.2.1.1 msg_length is the length of the PDU including
+    // the 8 byte header. It cannot be less than 8 bytes, or extend past
+    // the end of the PDU. We'll correct for the header size and check it.
+    msg_length = (msg_length >= 8) ? msg_length - 8 : -1;
+
+    if (msg_length < 0 || msg_length > s_rem(s))
+    {
+        LOG(LOG_LEVEL_ERROR, "Bad length for DISPLAYCONTROL_HEADER");
+        return 1;
+    }
+
+    // Fold the length into the stream, so we can use standard facilities for
+    // checking the PDU fields are present.
+    s->end = s->p + msg_length;
+
+    if (msg_type != DISPLAYCONTROL_PDU_TYPE_MONITOR_LAYOUT)
     {
         // Unsupported message types
         switch (msg_type)
@@ -1729,6 +1754,11 @@ dynamic_monitor_data(intptr_t id, int chan_id, struct stream *s)
                 break;
         }
         return 0;
+    }
+    if (!s_check_rem_and_log(s, 4,
+                             "Parsing DISPLAYCONTROL_MONITOR_LAYOUT_PDU"))
+    {
+        return 1;
     }
     in_uint32_le(s, monitor_layout_size);
     if (monitor_layout_size != 40)
@@ -2264,7 +2294,7 @@ xrdp_mm_drdynvc_open_response(intptr_t id, int chan_id, int creation_status)
     struct stream *s;
     struct xrdp_wm *wm;
     struct xrdp_process *pro;
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "xrdp_mm_drdynvc_open_response: "
               " chan_id %d creation_status %d",
@@ -2297,7 +2327,7 @@ xrdp_mm_drdynvc_close_response(intptr_t id, int chan_id)
     struct stream *s;
     struct xrdp_wm *wm;
     struct xrdp_process *pro;
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
 
     pro = (struct xrdp_process *) id;
     wm = pro->wm;
@@ -2327,7 +2357,7 @@ xrdp_mm_drdynvc_data_first(intptr_t id, int chan_id,
     struct stream *out_s;
     struct xrdp_wm *wm;
     struct xrdp_process *pro;
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
     int bytes = s_rem(s);
 
     pro = (struct xrdp_process *) id;
@@ -2363,7 +2393,7 @@ xrdp_mm_drdynvc_data(intptr_t id, int chan_id, struct stream *s)
     struct stream *out_s;
     struct xrdp_wm *wm;
     struct xrdp_process *pro;
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
     int bytes = s_rem(s);
 
     pro = (struct xrdp_process *) id;
@@ -2399,7 +2429,7 @@ xrdp_mm_trans_process_drdynvc_channel_open(struct xrdp_mm *self,
     int flags;
     int error;
     int chan_id;
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
     char name[1024 + 1];
     struct xrdp_drdynvc_procs procs;
 
@@ -2424,9 +2454,9 @@ xrdp_mm_trans_process_drdynvc_channel_open(struct xrdp_mm *self,
     }
     in_uint32_le(s, flags);
     in_uint32_le(s, chansrv_chan_id);
-    if (chansrv_chan_id < 0 || chansrv_chan_id > 255)
+    if (chansrv_chan_id >= DRDYNVC_CHANNEL_COUNT)
     {
-        LOG(LOG_LEVEL_ERROR, "Attempting to open invalid chansrv channel %d",
+        LOG(LOG_LEVEL_ERROR, "Attempting to open invalid chansrv channel %u",
             chansrv_chan_id);
         return 1;
     }
@@ -2463,7 +2493,7 @@ static int
 xrdp_mm_trans_process_drdynvc_channel_close(struct xrdp_mm *self,
         struct stream *s)
 {
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
     int chan_id;
     int error;
 
@@ -2472,9 +2502,9 @@ xrdp_mm_trans_process_drdynvc_channel_close(struct xrdp_mm *self,
         return 1;
     }
     in_uint32_le(s, chansrv_chan_id);
-    if (chansrv_chan_id < 0 || chansrv_chan_id > 255)
+    if (chansrv_chan_id >= DRDYNVC_CHANNEL_COUNT)
     {
-        LOG(LOG_LEVEL_ERROR, "Attempting to close invalid chansrv channel %d",
+        LOG(LOG_LEVEL_ERROR, "Attempting to close invalid chansrv channel %u",
             chansrv_chan_id);
         return 1;
     }
@@ -2494,7 +2524,7 @@ static int
 xrdp_mm_trans_process_drdynvc_data_first(struct xrdp_mm *self,
         struct stream *s)
 {
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
     int chan_id;
     int error;
     int data_bytes;
@@ -2506,6 +2536,13 @@ xrdp_mm_trans_process_drdynvc_data_first(struct xrdp_mm *self,
         return 1;
     }
     in_uint32_le(s, chansrv_chan_id);
+    if (chansrv_chan_id >= DRDYNVC_CHANNEL_COUNT)
+    {
+        LOG(LOG_LEVEL_ERROR,
+            "Attempting to send to invalid chansrv channel %u",
+            chansrv_chan_id);
+        return 1;
+    }
     in_uint32_le(s, data_bytes);
     in_uint32_le(s, total_bytes);
     if ((!s_check_rem(s, data_bytes)))
@@ -2529,7 +2566,7 @@ static int
 xrdp_mm_trans_process_drdynvc_data(struct xrdp_mm *self,
                                    struct stream *s)
 {
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
     int chan_id;
     int error;
     int data_bytes;
@@ -2540,6 +2577,13 @@ xrdp_mm_trans_process_drdynvc_data(struct xrdp_mm *self,
         return 1;
     }
     in_uint32_le(s, chansrv_chan_id);
+    if (chansrv_chan_id >= DRDYNVC_CHANNEL_COUNT)
+    {
+        LOG(LOG_LEVEL_ERROR,
+            "Attempting to send to invalid chansrv channel %u",
+            chansrv_chan_id);
+        return 1;
+    }
     in_uint32_le(s, data_bytes);
     if ((!s_check_rem(s, data_bytes)))
     {
@@ -2795,8 +2839,8 @@ xrdp_mm_process_channel_data(struct xrdp_mm *self, tbus param1, tbus param2,
             return 1;
         }
 
-        // Size of PDU sent to chansrv
-        int pdu_size = 8 + 8 + 2 + 2 + 2 + 4 + length;
+        // Size of PDU sent to chansrv (process_message_channel_data())
+        int pdu_size = 8 + 8 + 2 + 2 + 4 + length;
 
         struct stream *s = trans_get_out_s(self->chan_trans, pdu_size);
         if (s != 0)
@@ -2807,8 +2851,8 @@ xrdp_mm_process_channel_data(struct xrdp_mm *self, tbus param1, tbus param2,
             out_uint32_le(s, pdu_size - 8);
             out_uint16_le(s, id);
             out_uint16_le(s, flags);
-            out_uint16_le(s, length);
             out_uint32_le(s, total_length);
+            // Caller works out 'length' value from incoming stream length
             out_uint8a(s, data, length);
             s_mark_end(s);
             rv = trans_force_write(self->chan_trans);

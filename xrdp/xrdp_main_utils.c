@@ -284,3 +284,76 @@ g_process_waiting_function(void)
 
     tc_mutex_unlock(g_sync_mutex);
 }
+
+/*****************************************************************************/
+int
+xrdp_drop_privileges(const struct xrdp_startup_params *startup_params,
+                     int flags)
+{
+    int rv = 1;
+    const char *user = startup_params->runtime_user;
+    const char *group = startup_params->runtime_group;
+    int entry_uid = g_getuid();
+    int entry_gid = g_getgid();
+
+    // Regard a user as privileged if either the UID or GID is zero
+    int privileged_user = (entry_uid == 0 || entry_gid == 0);
+    if (!privileged_user)
+    {
+        // xrdp daemon UID:GID is already set by whatever started it. We'll
+        // log this as it may be unexpected and continue. We don't have
+        // any privilege to override this.
+        if ((flags & XDP_CHECK_ONLY) != 0)
+        {
+            // If we're checking only, we don't need the log message. It will
+            // be emitted when the program calls this routine again with
+            // the flag bit clear.
+        }
+        else
+        {
+            LOG(LOG_LEVEL_INFO,
+                "xrdp is already running as an unprivileged user uid=%d gid=%d",
+                entry_uid, entry_gid);
+        }
+        rv = 0;
+    }
+    else if (user[0] == '\0' || group[0] == '\0')
+    {
+        LOG(LOG_LEVEL_ERROR,
+            "Both a runtime_user and a runtime_group MUST be specified");
+    }
+    else if ((flags & XDP_CHECK_ONLY) != 0)
+    {
+        // Check the runtime_user and runtime_group map to something.
+        // We'll leave further checks until we actually get to drop
+        // privileges.
+        int uid;
+        int gid;
+        if (g_getuser_info_by_name(user, &uid, NULL, NULL, NULL, NULL) != 0)
+        {
+            LOG(LOG_LEVEL_ERROR, "Can't find runtime_user '%s' [%s]", user,
+                g_get_strerror());
+        }
+        else if (g_getgroup_info(group, &gid) != 0)
+        {
+            LOG(LOG_LEVEL_ERROR, "Can't find runtime_group '%s' [%s]", group,
+                g_get_strerror());
+        }
+        else
+        {
+            rv = 0;
+        }
+    }
+    else
+    {
+        rv = g_drop_privileges(user, group);
+        if (rv == 0)
+        {
+            LOG(LOG_LEVEL_INFO, "%s mode: switched user:group to %s:%s",
+                (startup_params->fork ? "Forking" : "Non-forking"),
+                user, group);
+        }
+    }
+
+    return rv;
+}

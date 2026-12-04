@@ -43,12 +43,17 @@
 #define PA_CMD_STOP_REC     2
 #define PA_CMD_SEND_DATA    3
 
+struct vc_dechunker;
+
 int sound_init(void);
 int sound_deinit(void);
 int sound_get_wait_objs(tbus *objs, int *count, int *timeout);
 int sound_check_wait_objs(void);
 
-int sound_data_in(struct stream *s, int chan_id, int chan_flags,
-                  int length, int total_length);
+
+int sound_data_in(struct stream *s,
+                  struct vc_dechunker *dc,
+                  int chan_id, int chan_flags,
+                  int total_length);
 
 #endif

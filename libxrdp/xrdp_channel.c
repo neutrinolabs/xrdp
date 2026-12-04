@@ -24,6 +24,7 @@
 
 #include "libxrdp.h"
 #include "dechunker.h"
+#include "explicit_bzero.h"
 #include "string_calls.h"
 #include "xrdp_channel.h"
 
@@ -84,7 +85,7 @@ xrdp_channel_delete(struct xrdp_channel *self)
     {
         dyn_dechunker_free(self->drdynvcs[i].dc);
     }
-    g_memset(self, 0, sizeof(struct xrdp_channel));
+    explicit_bzero(self, sizeof(struct xrdp_channel));
     g_free(self);
 }
 
@@ -704,6 +705,10 @@ xrdp_channel_process_drdynvc(struct xrdp_channel *self,
         LOG(LOG_LEVEL_ERROR, "BUG: ls must not be NULL");
         return 1;
     }
+    if (!s_check_rem_and_log(ls, 1, "Parsing [MS-RDPEDYC] Cmd byte"))
+    {
+        return 1;
+    }
     in_uint8(ls, cmd); /* cbId (low 2 bits), Sp (2 bits), Cmd (hi 4 bits) */
     LOG_DEVEL(LOG_LEVEL_TRACE, "Received header [MS-RDPEDYC] "
               "cbId %d, Sp %d, Cmd 0x%2.2x",
@@ -767,25 +772,34 @@ xrdp_channel_process(struct xrdp_channel *self, struct stream *s,
         LOG(LOG_LEVEL_ERROR,
             "Received a message for an unknown channel id. channel id %d",
             chanid);
-        return 1;
+        rv = 1;
     }
-    if (channel->disabled)
+    else if (channel->disabled)
     {
         LOG(LOG_LEVEL_WARNING,
             "Received a message for the disabled channel %s (%d)",
             channel->name, chanid);
-        return 0; /* not an error */
+        rv = 0; /* not an error */
     }
-    if (channel_id == self->drdynvc_channel_id)
+    else if (channel_id == self->drdynvc_channel_id)
     {
-        return xrdp_channel_process_drdynvc(self, channel, s);
+        rv = xrdp_channel_process_drdynvc(self, channel, s);
     }
-    rv = 0;
-    in_uint32_le(s, length); /* length */
-    in_uint32_le(s, flags);  /* flags */
-    LOG_DEVEL(LOG_LEVEL_TRACE, "Received header [MS-RDPBCGR] CHANNEL_PDU_HEADER "
-              "length %d, flags 0x%8.8x", length, flags);
-    rv = xrdp_channel_call_callback(self, s, channel_id, length, flags);
+    else if (!s_check_rem(s, 8))
+    {
+        LOG(LOG_LEVEL_ERROR, "CHANNEL_PDU_HEADER missing on channel id %d",
+            chanid);
+        rv = 1;
+    }
+    else
+    {
+        in_uint32_le(s, length); /* length */
+        in_uint32_le(s, flags);  /* flags */
+        LOG_DEVEL(LOG_LEVEL_TRACE,
+                  "Received header [MS-RDPBCGR] CHANNEL_PDU_HEADER "
+                  "length %d, flags 0x%8.8x", length, flags);
+        rv = xrdp_channel_call_callback(self, s, channel_id, length, flags);
+    }
     return rv;
 }
 
