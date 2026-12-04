@@ -112,7 +112,9 @@ static int
 xrdp_listen_add_pro(struct xrdp_listen *self, struct xrdp_process *process)
 {
     int rv = 1;
-    if (self->process_list->count >= self->startup_params->max_threads)
+    // count is never negative, so the cast is safe
+    if ((unsigned int)self->process_list->count >=
+            self->startup_params->max_threads)
     {
         LOG(LOG_LEVEL_ERROR, "Max thread count reached");
     }
