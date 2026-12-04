@@ -1,3 +1,112 @@
+# Release notes for xrdp v0.10.7 (2026/12/04)
+
+## General announcements
+
+If you like xrdp, please consider sponsoring or donating to the project. We accept financial contributions through [Open Collective](https://opencollective.com/xrdp-project), and direct donations to individual developers via GitHub Sponsors are also welcome.
+
+### Breaking changes
+To improve security, this release removes unused and potentially vulnerable code and applies the principle of least privilege. This results in the following breaking changes:
+
+- The compile-time support for rdesktop's custom microphone extension has been removed (#3860). This was disabled by default.
+- **The xrdp process will no longer run as root, due to the attack surface it presents to the network** (#3957 #3959). This is a breaking change which was not present in v0.10.6.1. The change is a defensive measure forced by the large number of security vulnerabilities being identified by automated tools. Either create the unprivileged user:group `xrdp:xrdp`, or set suitable defaults for `runtime_user` and `runtime_group` in `xrdp.ini`.
+
+## Security fixes
+- The checking of messages between xorgxrdp and xup has been generally tightened (#3972)
+- Some cryptographic material is now cleared from the stack when running classic RDP security (#3983)
+- [CVE-2026-54667](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-gg96-2xx4-74mq)
+- [CVE-2026-54669](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-4c86-mwc9-88c2)
+- [CVE-2026-69161](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-p5ww-6v77-pvqh)
+- [CVE-2026-69162](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-2rr2-254h-wq23)
+- [CVE-2026-69163](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-475x-gj9c-8rr9)
+- [CVE-2026-69164](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-pqqf-8qrp-7q55)
+- [CVE-2026-69165](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-222r-3jqf-p7jm)
+- [CVE-2026-69166](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-qgj7-pvq2-f4jr)
+- [CVE-2026-69167](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-qrj7-vqqp-76q8)
+- [CVE-2026-69168](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-rpv2-9wg5-vm6h)
+- [CVE-2026-69169](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-hx5m-g763-j33x)
+- [CVE-2026-69170](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-jvvw-v2q8-8x72)
+- [CVE-2026-69171](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-44q6-p7g6-m5vp)
+- [CVE-2026-69172](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-27vx-5rpv-f5hh)
+- [CVE-2026-69173](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-6qcp-89fq-g9f7)
+- [CVE-2026-69174](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-w2q8-jr4w-8r57)
+- [CVE-2026-69175](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-qhpx-hf87-q668)
+- [CVE-2026-69176](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-7mwx-58h4-7frg)
+- [CVE-2026-76814](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-5284-rgfh-4w63)
+- [CVE-2026-77589](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-jcgj-jgwr-63hv)
+- [CVE-2026-77590](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-9ch4-79wr-f5c6)
+- [CVE-2026-77591](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-hj7c-hhmr-pvf7)
+- [CVE-2026-77592](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-7rgc-cjh7-g8f5)
+- [CVE-2026-77593](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-jhmv-jhg2-425m)
+- [CVE-2026-77598](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-528w-3gq5-9j2h)
+- [CVE-2026-79922](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-6wmm-h7jp-jm9m)
+- [CVE-2026-79923](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-6rm3-mrhf-fp6g)
+- [CVE-2026-79924](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-pg2j-23p5-p2jw)
+- [CVE-2026-79925](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-63fm-pw23-742x)
+- [CVE-2026-79926](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-88h8-6wmp-prww)
+- [CVE-2026-79927](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-c926-qhj2-9hm9)
+- [CVE-2026-79928](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-72g7-fgfh-fc89)
+- [CVE-2026-79929](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-cmqq-hm7w-xc5g)
+- [CVE-2026-79931](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-h6mf-4vxq-5vg8)
+- [CVE-2026-79932](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-xc97-426m-77g3)
+- [CVE-2026-79933](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-79jq-r7qp-8cpx)
+- [CVE-2026-79934](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-5w98-955w-crvj)
+- [CVE-2026-79935](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-hqgp-rp7m-fc96)
+- [CVE-2026-79936](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-cwg8-fmmx-fqx9)
+- [CVE-2026-79937](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-7h2h-7frr-fpwg)
+- [CVE-2026-81169](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-g3pg-fxr8-356p)
+- [CVE-2026-81170](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-8h29-j5f6-f5j2)
+- [CVE-2026-81171](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-m4qv-wr9r-xpjr)
+- [GHSA-3rww-h298-82rx](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-3rww-h298-82rx)
+- [GHSA-4f65-7399-xj6j](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-4f65-7399-xj6j)
+- [GHSA-6w94-9fjm-2x39](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-6w94-9fjm-2x39)
+- [GHSA-8cr2-vv4g-h23f](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-8cr2-vv4g-h23f)
+
+## New features
+- GFX resizing has been simplified and made standards compliant (#3834 #3950)
+
+## Bug fixes
+- A problem which prevented DRDYNVC PDUs fragmented at the DRDYNVC channel level has been found and addressed. Thanks to @the-deniss for this one (#3831)
+- Fixes RDP display channel triggers endless resize loop (#3749)
+- Fixes Regression : Black screen when using xrdp to connect to VNC server on console (#3833)
+- Refine FreeBSD specific RC script to generate keys and certificate on first startup (#3874)
+- Add Turkish Q keyboard (#3865 #3875)
+- Invalidate stale pointer bookkeeping on cache reset (#3879)
+- imlib2 version 1.12.7 is now supported (#3881)
+- xrdp can now read sesman's ListenPort properly (#3908)
+- a monitor layout change at the same bounding box is a resize (#3909)
+- Failed connection to VNC sessions because of resize race condition (#3946 #3953)
+- Incorrect alpha data is no longer sent when the planar codec is used (#3869 #3952)
+- A non-standard padding value for PDUs in FIPS mode from Windows client is now accepted (#3963). This prevented Windows FIPS mode clients from connecting properly in v0.10.6.1.
+- A regression on files opened with O_TRUNC in the FUSE filesystem has been fixed (#3971)
+- Salted MAC support has been added to the fix for [CVE-2026-32105](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-j2jm-c596-c5q3) which allows some older clients to connect again (#3979)
+
+
+## Internal changes
+- The BSD explicit_bzero() call is now available on all platforms (#3894)
+- CI removes snap from Ubuntu runners before installing updates (#3926)
+- Various Coverity warnings have been addressed (#3928)
+- Some minor hardening fixes have been backported from devel (#3842)
+- An interface to allocate non-paged memory has been added (#3924)
+- vsock errors are logged as errors rather than debug messages (#3853)
+- Incoming chunks on channels are now handled by a common module (#3838 #3847)
+- The BSD strlcpy() function is now available on all platforms (#3832)
+- The EGFX test suite has been expanded (#3978)
+- Add install instructions for openSUSE to the README (#3983)
+
+## Changes for users
+None
+
+## Changes for packagers or developers
+* (from v0.10.3) The `--enable-utmp` needs to be added to enable UTMP support.
+* (from v0.10.3) The config file subdirectory (`xrdp` part of `/etc/xrdp`) can now be configured (#3369)
+* (from v0.10.3) Packagers using TigerVNC to provide the Xvnc backend may wish to configure the 'Xvnc over UDS' session type as a default by using a `code=1` line in xrdp.ini. Instructions are provided in the released xrdp.ini file.
+* (from v0.10.6) The unfinished PIV smartcard support is now disabled by default, but can be re-enabled by adding `--enable-smartcard` to the configure command. Because of possible security issues with this code, this should only be done by developers working in non-production environments (#3759)
+* (from v0.10.7) The Ulalaca module, which was suffering from a lack of development, has been removed for now (#3789)
+* (from v0.10.7) The FreeBSD TLS certificate is now generated on first startup, to prevent issues with creating VM images with xrdp (#3874)
+* (from v0.10.7) **Breaking change**. The xrdp daemon can no longer run as root. During package installation, create the non-privileged user and group (e.g. xrdp:xrdp) to run the xrdp daemon under, or make other arrangements to achieve this (#3957)
+
+-----------------------
+
 # Release notes for xrdp v0.10.6.1 (2026/07/06)
 
 ## General announcements
@@ -241,7 +350,7 @@ None
 
 
 ## Internal changes
-* FreeBSD CI bumped to 14.3 (#3427 #3685)
+* FreeBSD CI bumped to 14.4 / 15.1 (#3427 #3685 #3800 #3906)
 
 ## Changes for users
 None
