@@ -98,8 +98,10 @@ struct xrdp_fastpath
 
 
 /* sec */
+/* This contains sensitive security information, and should be non-paged */
 struct xrdp_sec
 {
+    int nonpaged; // Allocated from nonpaged storage?
     struct xrdp_rdp *rdp_layer; /* owner */
     struct xrdp_mcs *mcs_layer;
     struct xrdp_fastpath *fastpath_layer;
@@ -111,6 +113,7 @@ struct xrdp_sec
     struct stream server_mcs_data;
     int decrypt_use_count;
     int encrypt_use_count;
+    unsigned int decrypt_total_count; /* RC4 decrypts so far, never reset (salted MAC) */
     char decrypt_key[16];
     char encrypt_key[16];
     char decrypt_update_key[16];
@@ -166,8 +169,10 @@ struct xrdp_channel
 };
 
 /* rdp */
+/* This contains sensitive security information in client_info */
 struct xrdp_rdp
 {
+    int nonpaged; // Allocated from nonpaged storage?
     struct xrdp_session *session;
     struct xrdp_sec *sec_layer;
     int share_id;

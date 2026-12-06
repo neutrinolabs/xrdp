@@ -17,6 +17,8 @@
  * limitations under the License.
  */
 
+#include <limits.h>
+
 #include <freerdp/freerdp.h>
 #include <freerdp/codec/bitmap.h>
 
@@ -1405,7 +1407,6 @@ lfreerdp_cache_bitmapV2(rdpContext *context,
 {
     char *dst_data;
     char *dst_data1;
-    int bytes;
     int width;
     int height;
     int id;
@@ -1445,14 +1446,42 @@ lfreerdp_cache_bitmapV2(rdpContext *context,
         return;
     }
 
+    // Check (unsigned) bitmap sizes against [MS-RDPBCGR] limits
+    if (cache_bitmap_v2_order->bitmapWidth >
+            CLIENT_MONITOR_DATA_MAXIMUM_VIRTUAL_DESKTOP_WIDTH ||
+            cache_bitmap_v2_order->bitmapHeight >
+            CLIENT_MONITOR_DATA_MAXIMUM_VIRTUAL_DESKTOP_HEIGHT)
+    {
+        LOG(LOG_LEVEL_ERROR,
+            "lfreerdp_cache_bitmapV2: bad bitmap dimensions %ux%u",
+            cache_bitmap_v2_order->bitmapWidth,
+            cache_bitmap_v2_order->bitmapHeight);
+        return;
+    }
+
     server_bpp = mod->inst->settings->color_depth;
     server_Bpp = (server_bpp + 7) / 8;
     client_bpp = mod->bpp;
 
     width = cache_bitmap_v2_order->bitmapWidth;
     height = cache_bitmap_v2_order->bitmapHeight;
-    bytes = width * height * server_Bpp + 16;
-    dst_data = (char *)g_malloc(bytes, 0);
+
+    if (width > ((INT_MAX - 16) / server_Bpp / height))
+    {
+        // Size would overflow - fake out-of-memory
+        dst_data = NULL;
+    }
+    else
+    {
+        int bytes = width * height * server_Bpp + 16;
+        dst_data = (char *)g_malloc(bytes, 0);
+    }
+    if (dst_data == NULL)
+    {
+        LOG(LOG_LEVEL_ERROR,
+            "lfreerdp_cache_bitmapV2: out of memory");
+        return;
+    }
 
     if (cache_bitmap_v2_order->compressed)
     {
@@ -1751,6 +1780,7 @@ lfreerdp_pointer_new(rdpContext *context,
                                      src, 32, 32, 1, 32 / 8);
     }
     else if (pointer_new->xorBpp >= 8 &&
+             pointer_new->xorBpp <= 32 &&
              pointer_new->colorPtrAttr.width == 32 &&
              pointer_new->colorPtrAttr.height == 32)
     {

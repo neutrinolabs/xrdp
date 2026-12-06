@@ -25,11 +25,9 @@
 int
 clipboard_send_data_response_for_file(const char *data, int data_size);
 int
-clipboard_process_file_request(struct stream *s, int clip_msg_status,
-                               int clip_msg_len);
+clipboard_process_file_request(struct stream *s, int clip_msg_status);
 int
-clipboard_process_file_response(struct stream *s, int clip_msg_status,
-                                int clip_msg_len);
+clipboard_process_file_response(struct stream *s, int clip_msg_status);
 /**
  * Process a CLIPRDR_FILELIST - see [MS-RDPECLIP] 2.2.5.2.3
  *

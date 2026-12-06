@@ -643,7 +643,9 @@ xorg_data_in(struct trans *trans)
 }
 
 /*****************************************************************************/
-/* data going from xrdp to xorg */
+/* data going from xrdp to xorg
+ *
+ * On entry, at least 6 octets are guaranteed to be in the stream */
 static int
 xrdp_process_message(struct xorgxrdp_info *xi, struct stream *s)
 {
@@ -655,18 +657,28 @@ xrdp_process_message(struct xorgxrdp_info *xi, struct stream *s)
     in_uint16_le(s, msg_type1);
     if (msg_type1 == 103) /* client message */
     {
-        in_uint32_le(s, msg_type2);
-        if (msg_type2 == 200) /* invalidate */
+        // Short messages are not our problem - fail safely
+        if (s_check_rem(s, 4))
         {
-            LOG(LOG_LEVEL_DEBUG, "Invalidate found (len: %d, msg1: %d, msg2: %d)", len, msg_type1, msg_type2);
-        }
-        else if (msg_type2 == 300) /* resize */
-        {
-            LOG(LOG_LEVEL_DEBUG, "Resize 300 found (len: %d, msg1: %d, msg2: %d)", len, msg_type1, msg_type2);
-        }
-        else if (msg_type2 == 302) /* resize */
-        {
-            LOG(LOG_LEVEL_DEBUG, "Resize 302 found (len: %d, msg1: %d, msg2: %d)", len, msg_type1, msg_type2);
+            in_uint32_le(s, msg_type2);
+            if (msg_type2 == 200) /* invalidate */
+            {
+                LOG(LOG_LEVEL_DEBUG,
+                    "Invalidate found (len: %d, msg1: %d, msg2: %d)",
+                    len, msg_type1, msg_type2);
+            }
+            else if (msg_type2 == 300) /* resize */
+            {
+                LOG(LOG_LEVEL_DEBUG,
+                    "Resize 300 found (len: %d, msg1: %d, msg2: %d)",
+                    len, msg_type1, msg_type2);
+            }
+            else if (msg_type2 == 302) /* resize */
+            {
+                LOG(LOG_LEVEL_DEBUG,
+                    "Resize 302 found (len: %d, msg1: %d, msg2: %d)",
+                    len, msg_type1, msg_type2);
+            }
         }
     }
     /* Reset read pointer */
@@ -689,18 +701,15 @@ xrdp_data_in(struct trans *trans)
         case 1:
             s->p = s->data;
             in_uint32_le(s, len);
-            if ((len < 0) || (len > 128 * 1024))
+            if ((len <= 6) || (len > 128 * 1024))
             {
                 LOG(LOG_LEVEL_ERROR, "bad size %d", len);
                 return 1;
             }
-            if (len > 0)
-            {
-                trans->header_size = len;
-                trans->extra_flags = 2;
-                break;
-            }
-        /* fall through */
+            trans->header_size = len;
+            trans->extra_flags = 2;
+            break;
+
         case 2:
             s->p = s->data;
             if (xrdp_process_message(xi, s) != 0)

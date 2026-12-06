@@ -47,6 +47,10 @@
 #endif
 
 /* xrdp.c */
+
+/* Flags for xrdp_drop_privileges() */
+#define XDP_CHECK_ONLY (1<<0)
+
 long
 g_xrdp_sync(long (*sync_func)(long param1, long param2), long sync_param1,
             long sync_param2);
@@ -84,6 +88,9 @@ tbus
 g_get_sync_event(void);
 void
 g_process_waiting_function(void);
+int
+xrdp_drop_privileges(const struct xrdp_startup_params *startup_params,
+                     int flags);
 
 /* xrdp_cache.c */
 struct xrdp_cache *

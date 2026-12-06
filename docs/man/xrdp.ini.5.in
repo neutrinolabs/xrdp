@@ -153,6 +153,20 @@ no longer considered secure.
 \fBfork\fP=\fI[true|false]\fP
 If set to \fB1\fR, \fBtrue\fR or \fByes\fR for each incoming connection \fBxrdp\fR(8) forks a sub-process instead of using threads.
 
+Forking is more secure than using threads. In threaded mode:
+.RS
+.IP \(bu
+a compromised xrdp process has access to all user sessions.
+.IP \(bu
+it may not be possible to allocate enough non-paged storage
+to store sensitive information for all threads securely.
+.RE
+
+.TP
+\fBmax_threads\fP=\fI<integer>\fP
+Only used if \fBfork\fP is set to \fIfalse\fP. Sets the number of separate
+threads xrdp will handle. Defaults to 10.
+
 .TP
 \fBhidelogwindow\fP=\fI[true|false]\fP
 If set to \fB1\fP, \fBtrue\fP or \fByes\fP, \fBxrdp\fP will not show a window for log messages.
@@ -181,13 +195,17 @@ Specifying interfaces requires said interfaces to be UP before xrdp starts.
 \fBruntime_user\fP=\fIusername\fP
 .TP
 \fBruntime_group\fP=\fIgroupname\fP
-User name and group to run the xrdp daemon under.
+User name and group to run the xrdp daemon.
 
 When xrdp is started as root, it sets its user and group to these
 values before communicating on the network.
 
 If you have made arrangements to start xrdp as a non-root user you can
 comment out these settings.
+
+If \fBfork\fP is set to \fItrue\fP, this happens after the sub-process is
+created to handle the connection. This is to prevent a compromised
+sub-process from being able to affect the main xrdp process.
 
 The \fBruntime_group\fP MUST be set to the same value as
 \fBSessionSockdirGroup\fP in \fBsesman.ini\fP if you want to run sessions.

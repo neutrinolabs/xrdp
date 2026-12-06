@@ -82,6 +82,12 @@ dnf install epel-release
 dnf install xrdp
 ```
 
+### openSUSE
+
+```bash
+zypper install xrdp
+```
+
 ## Compiling
 
 See also https://github.com/neutrinolabs/xrdp/wiki#building-from-sources

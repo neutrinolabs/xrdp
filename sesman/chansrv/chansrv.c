@@ -34,6 +34,7 @@
 #include "defines.h"
 #include "sound.h"
 #include "clipboard.h"
+#include "dechunker.h"
 #include "devredir.h"
 #include "list.h"
 #include "file.h"
@@ -113,6 +114,7 @@ struct xrdp_api_data
 {
     int chan_flags;
     int chan_id;
+    struct vc_dechunker *vc_dc;  // Used for static channel connections
 };
 
 // Session state passed to xrdpapi
@@ -432,16 +434,40 @@ process_message_channel_setup(struct stream *s)
 
         if (g_strcasecmp(ci->name, CLIPRDR_SVC_CHANNEL_NAME) == 0)
         {
+            ci->dc = vc_dechunker_init(CLIPRDR_SVC_CHANNEL_NAME,
+                                       CHANNEL_CHUNK_LENGTH);
+            if (ci->dc == NULL)
+            {
+                LOG(LOG_LEVEL_WARNING,
+                    "No memory for dechunker for " CLIPRDR_SVC_CHANNEL_NAME);
+                return 1;
+            }
             g_cliprdr_index = g_num_chan_items;
             g_cliprdr_chan_id = ci->id;
         }
         else if (g_strcasecmp(ci->name, RDPSND_SVC_CHANNEL_NAME) == 0)
         {
+            ci->dc = vc_dechunker_init(RDPSND_SVC_CHANNEL_NAME,
+                                       CHANNEL_CHUNK_LENGTH);
+            if (ci->dc == NULL)
+            {
+                LOG(LOG_LEVEL_WARNING,
+                    "No memory for dechunker for " RDPSND_SVC_CHANNEL_NAME);
+                return 1;
+            }
             g_rdpsnd_index = g_num_chan_items;
             g_rdpsnd_chan_id = ci->id;
         }
         else if (g_strcasecmp(ci->name, RDPDR_SVC_CHANNEL_NAME) == 0)
         {
+            ci->dc = vc_dechunker_init(RDPDR_SVC_CHANNEL_NAME,
+                                       CHANNEL_CHUNK_LENGTH);
+            if (ci->dc == NULL)
+            {
+                LOG(LOG_LEVEL_WARNING,
+                    "No memory for dechunker for " RDPDR_SVC_CHANNEL_NAME);
+                return 1;
+            }
             g_rdpdr_index = g_num_chan_items;
             g_rdpdr_chan_id = ci->id;
         }
@@ -489,6 +515,58 @@ process_message_channel_setup(struct stream *s)
 }
 
 /*****************************************************************************/
+/**
+ * Writes data to a static virtual channel which has been opened in xrdpapi
+ * @param s Stream containing channel data
+ * @param t Target transport
+ * @param dc Dechunker for channel
+ * @param chan_flags Channel flags
+ * @param total_length Total length of PDU
+ * @return status
+ */
+static int
+xrdpapi_static_channel_in(struct stream *s,
+                          struct trans *t,
+                          struct vc_dechunker *dc,
+                          int chan_flags,
+                          int total_length)
+
+{
+    int rv;
+    enum vc_dechunker_status dechunker_status;
+    struct stream *dc_s;
+    dechunker_status = vc_dechunker_process_chunk(
+                           dc, s, chan_flags, total_length);
+    switch (dechunker_status)
+    {
+        case E_VC_INLINE_CHUNK:
+            rv = trans_write_copy_s(t, s);
+            break;
+
+        case E_VC_IN_PROGRESS:
+            return 0;
+            break;
+
+        case E_VC_READY:
+            dc_s = vc_dechunker_get_stream(dc);
+            rv = trans_write_copy_s(t, dc_s);
+            free_stream(dc_s);
+            break;
+
+        case E_VC_ERROR:
+            // Error has been logged
+            return 1;
+
+        default:
+            LOG(LOG_LEVEL_ERROR, "Dechunker returned unknown error %d",
+                (int)dechunker_status);
+            rv = 1;
+    }
+
+    return rv;
+}
+
+/*****************************************************************************/
 /* returns error */
 static int
 process_message_channel_data(struct stream *s)
@@ -496,17 +574,16 @@ process_message_channel_data(struct stream *s)
     int chan_id;
     int chan_flags;
     int rv;
-    int length;
     int total_length;
     int index;
     int found;
-    struct stream *ls;
     struct trans *ltran;
     struct xrdp_api_data *api_data;
 
+    // See xrdp_mm_process_channel_data() for the sender
     in_uint16_le(s, chan_id);
     in_uint16_le(s, chan_flags);
-    in_uint16_le(s, length);
+    //in_uint16_le(s, length); // No longer sent - use s_rem(s)
     in_uint32_le(s, total_length);
     LOG_DEVEL(LOG_LEVEL_DEBUG, "process_message_channel_data: chan_id %d "
               "chan_flags %d", chan_id, chan_flags);
@@ -516,19 +593,25 @@ process_message_channel_data(struct stream *s)
     {
         if (chan_id == g_cliprdr_chan_id)
         {
-            rv = clipboard_data_in(s, chan_id, chan_flags, length, total_length);
+            rv = clipboard_data_in(s,
+                                   g_chan_items[g_cliprdr_index].dc,
+                                   chan_id, chan_flags, total_length);
         }
         else if (chan_id == g_rdpsnd_chan_id)
         {
-            rv = sound_data_in(s, chan_id, chan_flags, length, total_length);
+            rv = sound_data_in(s,
+                               g_chan_items[g_rdpsnd_index].dc,
+                               chan_id, chan_flags, total_length);
         }
         else if (chan_id == g_rdpdr_chan_id)
         {
-            rv = devredir_data_in(s, chan_id, chan_flags, length, total_length);
+            rv = devredir_data_in(s,
+                                  g_chan_items[g_rdpdr_index].dc,
+                                  chan_id, chan_flags, total_length);
         }
         else if (chan_id == g_rail_chan_id)
         {
-            rv = rail_data_in(s, chan_id, chan_flags, length, total_length);
+            rv = rail_data_in(s, chan_id, chan_flags, s_rem(s), total_length);
         }
         else
         {
@@ -544,17 +627,10 @@ process_message_channel_data(struct stream *s)
                         if (api_data->chan_id == chan_id)
                         {
                             found = 1;
-                            ls = ltran->out_s;
-                            if (chan_flags & 1) /* first */
-                            {
-                                init_stream(ls, total_length);
-                            }
-                            out_uint8a(ls, s->p, length);
-                            if (chan_flags & 2) /* last */
-                            {
-                                s_mark_end(ls);
-                                rv = trans_write_copy(ltran);
-                            }
+                            rv = xrdpapi_static_channel_in(s, ltran,
+                                                           api_data->vc_dc,
+                                                           chan_flags,
+                                                           total_length);
                             break;
                         }
                     }
@@ -1053,10 +1129,11 @@ static int
 process_message(void)
 {
     struct stream *s = (struct stream *)NULL;
-    int size = 0;
+    unsigned int size = 0;
     int id = 0;
     int rv = 0;
-    char *next_msg = (char *)NULL;
+    char *next_msg;
+    char *pdu_end;
 
     if (g_con_trans == 0)
     {
@@ -1070,14 +1147,22 @@ process_message(void)
         return 1;
     }
 
-    rv = 0;
+    pdu_end = s->end;
 
     while (s_check_rem(s, 8))
     {
-        next_msg = s->p;
         in_uint32_le(s, id);
         in_uint32_le(s, size);
-        next_msg += size;
+        // Temporarily set the stream end to the end of the
+        // message so the usual stream length checks can
+        // be applied.
+        size -= 8; // Correct for header. Wraparound if size < 8
+        if (!s_check_rem(s, size))
+        {
+            return 1;
+        }
+        s->end = s->p + size;
+        next_msg = s->end;
 
         switch (id)
         {
@@ -1129,7 +1214,9 @@ process_message(void)
             rv = 0;
         }
 
+        // Set up to read the next message from the stream
         s->p = next_msg;
+        s->end = pdu_end;
     }
 
     return rv;
@@ -1320,7 +1407,14 @@ handle_xrdpapi_connection_request(struct trans *trans)
                                  connect_data.name) == 0)
                 {
                     ad->chan_id = g_chan_items[index].id;
-                    rv = 0;
+                    // Create a dechunker for the static virtual channel
+                    ad->vc_dc = vc_dechunker_init(connect_data.name,
+                                                  CHANNEL_CHUNK_LENGTH);
+                    if (ad->vc_dc != NULL)
+                    {
+                        // Error is logged if we don't get here
+                        rv = 0;
+                    }
                     break;
                 }
             }
@@ -1617,6 +1711,7 @@ api_con_trans_list_check_wait_objs(void)
                         g_drdynvcs[drdynvc_index].xrdp_api_trans = NULL;
                     }
                 }
+                vc_dechunker_free(ad->vc_dc);
                 g_free(ad);
                 trans_delete(ltran);
             }
@@ -1641,11 +1736,35 @@ api_con_trans_list_remove_all(void)
         if (ltran != NULL)
         {
             list_remove_item(g_api_con_trans_list, api_con_index);
-            g_free(ltran->callback_data);
+            struct xrdp_api_data *ad =
+                (struct xrdp_api_data *) (ltran->callback_data);
+            if (ad != NULL)
+            {
+                vc_dechunker_free(ad->vc_dc);
+                g_free(ad);
+            }
             trans_delete(ltran);
         }
     }
     return 0;
+}
+
+/*****************************************************************************/
+static void
+deinit_all_modules(void)
+{
+    int i;
+    clipboard_deinit();
+    sound_deinit();
+    devredir_deinit();
+    rail_deinit();
+    /* Remove any dechunkers */
+    for (i = 0; i < g_num_chan_items; ++i)
+    {
+        vc_dechunker_free(g_chan_items[i].dc);
+        g_chan_items[i].dc = NULL;
+    }
+    g_num_chan_items = 0;
 }
 
 /*****************************************************************************/
@@ -1683,10 +1802,7 @@ channel_thread_loop(void *in_val)
             if (g_is_wait_obj_set(g_term_event))
             {
                 LOG_DEVEL(LOG_LEVEL_INFO, "channel_thread_loop: g_term_event set");
-                clipboard_deinit();
-                sound_deinit();
-                devredir_deinit();
-                rail_deinit();
+                deinit_all_modules();
                 break;
             }
 
@@ -1706,10 +1822,7 @@ channel_thread_loop(void *in_val)
                     LOG_DEVEL(LOG_LEVEL_INFO, "channel_thread_loop: "
                               "trans_check_wait_objs error resetting");
 
-                    clipboard_deinit();
-                    sound_deinit();
-                    devredir_deinit();
-                    rail_deinit();
+                    deinit_all_modules();
                     /* delete g_con_trans */
                     trans_delete(g_con_trans);
                     g_con_trans = 0;
