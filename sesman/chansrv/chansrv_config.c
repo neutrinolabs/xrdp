@@ -68,7 +68,7 @@ log_to_stdout(const enum logLevels lvl, const char *msg, ...)
     char buff[256];
     va_list ap;
 
-    va_start(ap, msg);
+    va_start(ap, msg); // coverity[UNINIT:FALSE]
     vsnprintf(buff, sizeof(buff), msg, ap);
     va_end(ap);
     g_writeln("%s", buff);
