@@ -198,7 +198,7 @@ conv_echo_on(struct conv_func_data *cf_data, const struct pam_message *msg,
                           "response [%s]", error, response);
                 if (error == 0)
                 {
-                    reply->resp = strdup(response);
+                    reply->resp = g_strdup(response);
                     rv = PAM_SUCCESS;
                 }
                 else
@@ -531,6 +531,7 @@ common_pam_login(struct auth_info *auth_info,
 
 cancelled:
     pam_end(auth_info->ph, PAM_CONV_ERR);
+    auth_info->ph = NULL;
     return E_SCP_LOGIN_CANCELLED;
 }
 

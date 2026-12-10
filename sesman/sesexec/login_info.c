@@ -227,6 +227,11 @@ authenticate_and_authorize_connection(const char *supplied_username,
     status = E_SCP_LOGIN_NOT_AUTHENTICATED;
     auth_info = auth_userpass(supplied_username, password, ip_addr, &status, scp_trans);
 
+    if (status == E_SCP_LOGIN_CANCELLED)
+    {
+        return status;
+    }
+
     /* Sanity check on result of call */
     if ((auth_info != NULL && status != E_SCP_LOGIN_OK) ||
             (auth_info == NULL && status == E_SCP_LOGIN_OK))
@@ -364,6 +369,8 @@ get_scp_client_retry(struct trans *scp_trans,
                         LOG(LOG_LEVEL_ERROR, "Cannot allocate the login retry credentials");
                         g_free(*username);
                         g_free(*ip_addr);
+                        *username = NULL;
+                        *ip_addr = NULL;
                     }
                 }
                 scp_msg_in_reset(scp_trans);
