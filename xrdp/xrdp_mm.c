@@ -3122,9 +3122,9 @@ parse_chansrvport(const char *value, char *dest, int dest_size, int uid)
 
         g_snprintf(dest, dest_size, XRDP_CHANSRV_STR, uid, dnum);
     }
-    else
+    else if (dest != NULL && dest_size > 0)
     {
-        g_strncpy(dest, value, dest_size - 1);
+        strlcpy(dest, value, dest_size);
     }
 
     return rv;
