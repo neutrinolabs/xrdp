@@ -47,6 +47,11 @@ enum
 #define XRDPAPI_CONNECT_PDU_LEN 384 // Connect PDU is always this length
 #define XRDPAPI_CONNECT_PDU_VERSION 1 // Current connnect PDU version
 
+/* Opt-in message-oriented DVC. Connect response: native status and wire ID.
+ * Following frames: a 32-bit little-endian length and one complete DVC PDU. */
+#define XRDPAPI_FRAMED_DVC_VERSION 2
+#define XRDPAPI_DVC_PDU_MAX (1024 * 1024 + 65536 + 32)
+
 struct xrdp_chan_connect
 {
     uint32_t version;
