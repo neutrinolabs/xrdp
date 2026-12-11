@@ -2383,7 +2383,7 @@ xrdp_wm_log_msg(struct xrdp_wm *self, enum logLevels loglevel,
     va_list ap;
     char msg[256];
 
-    va_start(ap, fmt);
+    va_start(ap, fmt); // coverity[UNINIT:FALSE]
     vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
 
