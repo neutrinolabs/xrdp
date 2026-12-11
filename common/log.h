@@ -430,6 +430,20 @@ char *getLogFile(char *replybuf, int bufsize);
  */
 char *getFormattedDateTime(char *replybuf, int bufsize);
 
+struct timeval;
+/**
+ * Returns formatted datetime for log, for a given time
+ *
+ * Format is "[YYYY-MM-DDThh:mm:ss.mmm+zzzz] " in local time. The
+ * milliseconds are truncated, not rounded.
+ *
+ * @param tv Time to format
+ * @param replybuf the buffer where the reply is stored
+ * @param bufsize how big is the reply buffer.
+ */
+char *log_format_timestamp(const struct timeval *tv,
+                           char *replybuf, int bufsize);
+
 #ifdef USE_DEVEL_LOGGING
 /**
  * Log open file descriptors not cloexec before execing another program
