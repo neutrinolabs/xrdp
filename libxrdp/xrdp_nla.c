@@ -207,6 +207,17 @@ nla_request_is_canonical(const XRDP_NLA_TS_REQUEST *request,
 }
 
 /*****************************************************************************/
+/* Returns non-zero when the last receive failed because the client closed
+ * the connection between TSRequests, rather than part-way through one */
+static int
+nla_client_closed(struct trans *trans)
+{
+    struct stream *s = trans_get_in_s(trans);
+
+    return trans->status != TRANS_STATUS_UP && s->end == s->data;
+}
+
+/*****************************************************************************/
 static XRDP_NLA_TS_REQUEST *
 nla_receive_request(struct trans *trans)
 {
@@ -220,8 +231,20 @@ nla_receive_request(struct trans *trans)
 
     s = trans_get_in_s(trans);
     init_stream(s, XRDP_NLA_MAX_REQUEST_SIZE);
-    if (trans_force_read(trans, 2) != 0 ||
-            (unsigned char)s->data[0] != 0x30)
+    if (trans_force_read(trans, 2) != 0)
+    {
+        if (nla_client_closed(trans))
+        {
+            /* The caller reports this in the context of the exchange */
+            LOG(LOG_LEVEL_DEBUG, "NLA: connection closed by client");
+        }
+        else
+        {
+            LOG(LOG_LEVEL_ERROR, "NLA: truncated TSRequest header");
+        }
+        return NULL;
+    }
+    if ((unsigned char)s->data[0] != 0x30)
     {
         LOG(LOG_LEVEL_ERROR, "NLA: invalid TSRequest header");
         return NULL;
@@ -986,6 +1009,17 @@ xrdp_nla_accept(struct trans *trans, struct xrdp_client_info *client_info)
     XRDP_NLA_TS_REQUEST_free(request);
     request = nla_receive_validated_request(trans, &peer_version,
                                             nonce, &nonce_set);
+    if (request == NULL && nla_client_closed(trans))
+    {
+        /* mstsc completes CredSSP, then checks the server certificate.
+         * If it does not trust it, it disconnects to ask the user and
+         * reconnects once the certificate is accepted */
+        LOG(LOG_LEVEL_WARNING, "NLA: client closed the connection after "
+            "authentication without delegating credentials (a client "
+            "which does not trust the server certificate does this before "
+            "asking the user)");
+        goto cleanup;
+    }
     if (request == NULL || request->auth_info == NULL)
     {
         LOG(LOG_LEVEL_ERROR, "NLA: client did not delegate credentials");

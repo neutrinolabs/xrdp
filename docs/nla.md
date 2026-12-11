@@ -94,6 +94,14 @@ with the Kerberos GSSAPI implementation. NTLM fallback is available only when
 an external mechanism such as `gss-ntlmssp` and its credential provider are
 installed and configured; xrdp does not include an NTLM implementation.
 
+Windows clients need `gss-ntlmssp` 1.3.1 or later for NTLM. Earlier versions,
+including 1.2.0 as packaged by Ubuntu 24.04, add an empty `MsvAvFlags` entry
+to the NTLM challenge. Windows computes the message integrity code (MIC) over
+the challenge with that entry changed, so the server's MIC check always fails
+and xrdp logs `NLA: authentication failed: Invalid token was supplied`. The
+password is not the problem, and FreeRDP clients are not affected. This was
+fixed upstream in `gss-ntlmssp` commit 7134b95.
+
 ### xrdp.ini
 
 To require NLA, configure the global security layer and TLS files:
@@ -199,8 +207,13 @@ must not be used as a production configuration.
 
 ## Test with Windows MSTSC
 
-This procedure has not yet been exercised against this implementation and
-remains an interoperability test gap.
+The NTLM path was tested end-to-end with Windows 11 24H2 (build 26100) mstsc,
+`gss-ntlmssp` 1.3.2 and required NLA, connecting by IP address with a local
+`gss-ntlmssp` user file: CredSSP completed, credentials were delegated and the
+session started on the desktop. With `gss-ntlmssp` 1.2.0 the same test fails
+the NTLM MIC check, as described above. The Kerberos path from a domain-joined
+Windows client has not yet been exercised and remains an interoperability test
+gap.
 
 Test from a Windows client which can resolve the server name and reach the
 domain controller:
@@ -223,6 +236,11 @@ journalctl -u xrdp -f
 The successful path logs `Selected HYBRID security` followed by
 `NLA authentication completed for <user>`. Authentication or keytab failures
 are logged before the RDP session starts.
+
+If mstsc does not trust the server certificate, it completes CredSSP, closes
+the connection to ask the user, and reconnects once the certificate is
+accepted. The first connection logs a warning that the client closed the
+connection without delegating credentials; this is expected.
 
 ## Automated tests
 
@@ -252,8 +270,8 @@ with both OpenSSL and LibreSSL.
   present in the keytab is accepted.
 
 NTLM interoperability depends on the installed GSSAPI mechanism and still
-needs broader client and distribution coverage beyond the tested combination
-above. Kerberos remains the primary interoperability path for this initial
+needs broader client and distribution coverage beyond the tested combinations
+above; Windows clients need `gss-ntlmssp` 1.3.1 or later. Kerberos remains the primary interoperability path for this initial
 implementation.
 
 ## Protocol references
