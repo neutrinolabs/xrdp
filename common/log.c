@@ -987,7 +987,7 @@ log_message_with_location(const char *function_name,
     g_snprintf(buff, LOG_BUFFER_SIZE, "[%s(%s:%d)] %s",
                function_name, file_name, line_number, msg);
 
-    va_start(ap, msg);
+    va_start(ap, msg); // coverity[UNINIT:FALSE]
     rv = internal_log_message(level, override_destination_level, override_log_level, buff, ap);
     va_end(ap);
     return rv;
@@ -999,7 +999,7 @@ log_message(const enum logLevels lvl, const char *msg, ...)
     va_list ap;
     enum logReturns rv;
 
-    va_start(ap, msg);
+    va_start(ap, msg); // coverity[UNINIT:FALSE]
     rv = internal_log_message(lvl, 0, LOG_LEVEL_NEVER, msg, ap);
     va_end(ap);
     return rv;

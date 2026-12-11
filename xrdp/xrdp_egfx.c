@@ -914,14 +914,15 @@ xrdp_egfx_process(struct xrdp_egfx *egfx, struct stream *s)
                     " unknown cmdId 0x%x", cmdId);
                 break;
         }
-        if (error != 0)
-        {
-            LOG(LOG_LEVEL_DEBUG, "xrdp_egfx_process: error %d", error);
-            return error;
-        }
         // Move the stream past the processed message
         s->p = holdp;
         s->end = holdend;
+
+        if (error != 0)
+        {
+            LOG(LOG_LEVEL_DEBUG, "xrdp_egfx_process: error %d", error);
+            break;
+        }
     }
     return error;
 }
