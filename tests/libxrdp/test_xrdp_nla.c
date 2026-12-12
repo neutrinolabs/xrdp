@@ -32,6 +32,20 @@
 #define TEST_CERT_FILE "./test_xrdp_nla_cert.pem"
 #define TEST_KEYTAB "/etc/xrdp/test-xrdp-nla.keytab"
 
+/*
+ * MIT krb5 before commit a6512164 ("Fix krb5 gss_acquire_cred() leak on
+ * some errors") does not free the acceptor principal when an acceptor
+ * gss_acquire_cred() fails, as it does in the keytab check test. The leak
+ * is in the library, so tell LeakSanitizer to ignore it.
+ */
+const char *__lsan_default_suppressions(void);
+
+const char *
+__lsan_default_suppressions(void)
+{
+    return "leak:krb5_build_principal_alloc_va\n";
+}
+
 /* Self-signed test certificate with CN=cnonly.example.com and no
  * subjectAltName */
 static const char test_cert_pem[] =
