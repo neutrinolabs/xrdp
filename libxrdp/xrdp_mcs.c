@@ -828,11 +828,58 @@ out_server_core_data(struct xrdp_sec *self, struct stream *s)
 }
 
 /*****************************************************************************/
+/* Decides whether to offer the client a multitransport (UDP) side channel,
+ * and if so allocates the MCS message channel which carries the
+ * Initiate Multitransport Request PDU ([MS-RDPBCGR] 2.2.15.1).
+ *
+ * The side channel is only offered when Enhanced RDP Security (TLS or
+ * CredSSP) protects the main connection. Microsoft clients fail the side
+ * channel TLS/DTLS handshake otherwise ([MS-RDPEMT] 1.5 and <1>) */
+static void
+setup_multitransport(struct xrdp_sec *self, int num_channels)
+{
+    struct xrdp_multitransport *mt = &self->multitransport;
+    const struct xrdp_client_info *ci = &self->rdp_layer->client_info;
+
+    self->mcs_layer->msg_chanid = 0;
+    mt->server_flags = 0;
+
+    if (!ci->enable_multitransport)
+    {
+        return;
+    }
+
+    if (!mt->client_msgchannel ||
+            (mt->client_flags & TRANSPORTTYPE_UDPFECR) == 0)
+    {
+        LOG(LOG_LEVEL_INFO, "Not offering a UDP side channel: the client "
+            "does not support reliable UDP multitransport");
+        return;
+    }
+
+    if (self->mcs_layer->iso_layer->selectedProtocol == PROTOCOL_RDP)
+    {
+        LOG(LOG_LEVEL_INFO, "Not offering a UDP side channel: it needs TLS "
+            "or NLA security on the main connection");
+        return;
+    }
+
+    /* The channel IDs following the I/O channel are allocated to the
+     * static virtual channels. Put the message channel after them */
+    self->mcs_layer->msg_chanid = MCS_GLOBAL_CHANNEL + num_channels + 1;
+    mt->server_flags = TRANSPORTTYPE_UDPFECR |
+                       (mt->client_flags & SOFTSYNC_TCP_TO_UDP);
+    LOG(LOG_LEVEL_INFO, "Offering a reliable UDP side channel "
+        "(message channel %d, multitransport flags 0x%8.8x)",
+        self->mcs_layer->msg_chanid, mt->server_flags);
+}
+
+/*****************************************************************************/
 /* Write an [ITU-T T.124] ConnectData (ALIGNED variant of BASIC-PER) message
  * with ConnectGCCPDU, ConferenceCreateResponse,
  * and [MS-RDPBCGR] Server Data Blocks as user data.
  */
-static int
+int
 xrdp_mcs_out_gcc_data(struct xrdp_sec *self)
 {
     struct stream *s;
@@ -853,6 +900,7 @@ xrdp_mcs_out_gcc_data(struct xrdp_sec *self)
 
     num_channels = self->mcs_layer->channel_list->count;
     num_channels_even = num_channels + (num_channels & 1);
+    setup_multitransport(self, num_channels);
     s = &(self->server_mcs_data);
     init_stream(s, 8192);
 
@@ -1039,6 +1087,30 @@ xrdp_mcs_out_gcc_data(struct xrdp_sec *self)
             "will not be sent a [MS-RDPBCGR] TS_UD_SC_SEC1 message.",
             self->rsa_key_bytes);
     }
+
+    if (self->mcs_layer->msg_chanid != 0)
+    {
+        /* [MS-RDPBCGR] TS_UD_HEADER */
+        out_uint16_le(s, SEC_TAG_SRV_MCS_MSGCHANNEL); /* type */
+        out_uint16_le(s, 6);                          /* length */
+        /* [MS-RDPBCGR] TS_UD_SC_MCS_MSGCHANNEL */
+        out_uint16_le(s, self->mcs_layer->msg_chanid); /* MCSChannelID */
+        LOG_DEVEL(LOG_LEVEL_TRACE, "Adding struct [MS-RDPBCGR] "
+                  "TS_UD_SC_MCS_MSGCHANNEL MCSChannelID %d",
+                  self->mcs_layer->msg_chanid);
+    }
+
+    if (self->multitransport.server_flags != 0)
+    {
+        /* [MS-RDPBCGR] TS_UD_HEADER */
+        out_uint16_le(s, SEC_TAG_SRV_MULTITRANSPORT); /* type */
+        out_uint16_le(s, 8);                          /* length */
+        /* [MS-RDPBCGR] TS_UD_SC_MULTITRANSPORT */
+        out_uint32_le(s, self->multitransport.server_flags); /* flags */
+        LOG_DEVEL(LOG_LEVEL_TRACE, "Adding struct [MS-RDPBCGR] "
+                  "TS_UD_SC_MULTITRANSPORT flags 0x%8.8x",
+                  self->multitransport.server_flags);
+    }
     s_mark_end(s);
 
     gcc_size = (int)(s->end - ud_ptr) | 0x8000;
@@ -1138,8 +1210,10 @@ handle_channel_join_requests(struct xrdp_mcs *self,
          *
          * Expect a channel join request PDU for each of the static
          * virtual channels, plus the user channel (self->chanid) and
-         * the I/O channel (MCS_GLOBAL_CHANNEL) */
-        expected_join_count = self->channel_list->count + 2;
+         * the I/O channel (MCS_GLOBAL_CHANNEL) and the message channel
+         * if we allocated one */
+        expected_join_count = self->channel_list->count + 2 +
+                              (self->msg_chanid != 0);
     }
 
     unsigned int actual_join_count = 0;

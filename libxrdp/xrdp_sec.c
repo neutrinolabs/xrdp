@@ -1300,6 +1300,157 @@ xrdp_sec_recv_fastpath(struct xrdp_sec *self, struct stream *s)
     return 0;
 }
 /*****************************************************************************/
+/* Sends a [MS-RDPBCGR] Initiate Multitransport Request PDU (2.2.15.1)
+ * on the MCS message channel.
+ *
+ * We only use the message channel with Enhanced RDP Security, so the PDU
+ * always carries a basic (unencrypted) security header.
+ *
+ * returns error */
+static int
+xrdp_sec_send_multitransport_req(struct xrdp_sec *self, int protocol)
+{
+    struct xrdp_multitransport *mt = &self->multitransport;
+    struct stream *s;
+    int rv = 0;
+
+    make_stream(s);
+    init_stream(s, 8192);
+
+    if (xrdp_mcs_init(self->mcs_layer, s) != 0)
+    {
+        LOG(LOG_LEVEL_ERROR, "xrdp_sec_send_multitransport_req: "
+            "xrdp_mcs_init failed");
+        free_stream(s);
+        return 1;
+    }
+
+    /* The cookie lets the client prove it owns this connection when it
+     * opens the side channel, so it has to be unpredictable */
+    g_random((char *)&mt->request_id, sizeof(mt->request_id));
+    g_random(mt->cookie, sizeof(mt->cookie));
+    mt->requested_protocol = protocol;
+
+    /* [MS-RDPBCGR] TS_SECURITY_HEADER */
+    out_uint16_le(s, SEC_TRANSPORT_REQ); /* flags */
+    out_uint16_le(s, 0); /* flagsHi */
+    out_uint32_le(s, mt->request_id); /* requestId */
+    out_uint16_le(s, protocol); /* requestedProtocol */
+    out_uint16_le(s, 0); /* reserved */
+    out_uint8a(s, mt->cookie, MULTITRANSPORT_COOKIE_LEN); /* securityCookie */
+    s_mark_end(s);
+    LOG_DEVEL(LOG_LEVEL_TRACE, "Sending [MS-RDPBCGR] Initiate Multitransport "
+              "Request PDU requestId 0x%8.8x, requestedProtocol 0x%4.4x, "
+              "securityCookie (omitted)", mt->request_id, protocol);
+
+    if (xrdp_mcs_send(self->mcs_layer, s, self->mcs_layer->msg_chanid) != 0)
+    {
+        LOG(LOG_LEVEL_ERROR, "xrdp_sec_send_multitransport_req: "
+            "xrdp_mcs_send failed");
+        rv = 1;
+    }
+    else
+    {
+        mt->state = MT_STATE_REQUESTED;
+        LOG(LOG_LEVEL_INFO, "Asked the client to open a %s UDP side channel",
+            protocol == INITIATE_REQUEST_PROTOCOL_UDPFECR ?
+            "reliable" : "lossy");
+    }
+
+    free_stream(s);
+    return rv;
+}
+
+/*****************************************************************************/
+/* Processes a [MS-RDPBCGR] Initiate Multitransport Response PDU (2.2.15.2)
+ * returns error */
+static int
+xrdp_sec_process_multitransport_rsp(struct xrdp_sec *self, struct stream *s)
+{
+    struct xrdp_multitransport *mt = &self->multitransport;
+    unsigned int request_id;
+    unsigned int hr;
+
+    if (!s_check_rem_and_log(s, 8, "Parsing [MS-RDPBCGR] Initiate "
+                             "Multitransport Response PDU"))
+    {
+        return 1;
+    }
+    in_uint32_le(s, request_id);
+    in_uint32_le(s, hr);
+    LOG_DEVEL(LOG_LEVEL_TRACE, "Received [MS-RDPBCGR] Initiate Multitransport "
+              "Response PDU requestId 0x%8.8x, hrResponse 0x%8.8x",
+              request_id, hr);
+
+    if (mt->state != MT_STATE_REQUESTED || request_id != mt->request_id)
+    {
+        LOG(LOG_LEVEL_WARNING, "Ignoring an unexpected [MS-RDPBCGR] Initiate "
+            "Multitransport Response PDU (requestId 0x%8.8x)", request_id);
+        return 0;
+    }
+
+    if (hr == MULTITRANSPORT_HR_S_OK)
+    {
+        /* Clients only send success if we advertised soft-sync */
+        if ((mt->server_flags & SOFTSYNC_TCP_TO_UDP) == 0)
+        {
+            LOG(LOG_LEVEL_WARNING, "Client reported UDP side channel success, "
+                "but soft-sync was not negotiated");
+        }
+        mt->state = MT_STATE_ACCEPTED;
+        LOG(LOG_LEVEL_INFO, "Client reports the UDP side channel is open");
+    }
+    else
+    {
+        /* The client must not try again ([MS-RDPBCGR] 3.2.5.15.1) */
+        mt->state = MT_STATE_DECLINED;
+        LOG(LOG_LEVEL_INFO, "Client could not open a UDP side channel "
+            "(hrResponse 0x%8.8x). Continuing over TCP only", hr);
+    }
+
+    return 0;
+}
+
+/*****************************************************************************/
+/* Processes a PDU received on the [MS-RDPBCGR] MCS message channel.
+ *
+ * PDUs on this channel always carry a security header (2.2.15.2). We only
+ * allocate the channel with Enhanced RDP Security, so it is a basic header.
+ *
+ * returns error */
+static int
+xrdp_sec_process_msg_channel(struct xrdp_sec *self, struct stream *s)
+{
+    int flags;
+
+    if (!s_check_rem_and_log(s, 4, "Parsing [MS-RDPBCGR] TS_SECURITY_HEADER "
+                             "(message channel)"))
+    {
+        return 1;
+    }
+    in_uint16_le(s, flags);
+    in_uint8s(s, 2); /* flagsHi */
+    LOG_DEVEL(LOG_LEVEL_TRACE, "Received header [MS-RDPBCGR] "
+              "TS_SECURITY_HEADER (message channel) flags 0x%4.4x", flags);
+
+    if ((flags & SEC_ENCRYPT) != 0)
+    {
+        LOG(LOG_LEVEL_WARNING, "Ignoring an encrypted message channel PDU: "
+            "Standard RDP Security is not supported on this channel");
+        return 0;
+    }
+
+    if ((flags & SEC_TRANSPORT_RSP) != 0)
+    {
+        return xrdp_sec_process_multitransport_rsp(self, s);
+    }
+
+    LOG(LOG_LEVEL_WARNING, "Ignoring a message channel PDU with "
+        "security header flags 0x%4.4x", flags);
+    return 0;
+}
+
+/*****************************************************************************/
 /* returns error */
 int
 xrdp_sec_recv(struct xrdp_sec *self, struct stream *s, int *chan)
@@ -1313,6 +1464,13 @@ xrdp_sec_recv(struct xrdp_sec *self, struct stream *s, int *chan)
     {
         LOG(LOG_LEVEL_ERROR, "xrdp_sec_recv: xrdp_mcs_recv failed");
         return 1;
+    }
+
+    if (self->mcs_layer->msg_chanid != 0 &&
+            *chan == self->mcs_layer->msg_chanid)
+    {
+        *chan = 1; /* processed here: set a non existing channel and exit */
+        return xrdp_sec_process_msg_channel(self, s);
     }
 
     /* TODO: check if moving this check until after the is_security_header_present
@@ -1464,6 +1622,16 @@ xrdp_sec_recv(struct xrdp_sec *self, struct stream *s, int *chan)
         {
             LOG(LOG_LEVEL_ERROR, "xrdp_sec_recv: xrdp_sec_send_lic_response failed");
             return 1;
+        }
+
+        /* Multitransport bootstrapping follows licensing, and comes
+         * before capabilities exchange ([MS-RDPBCGR] 1.3.1.1) */
+        if ((self->multitransport.server_flags & TRANSPORTTYPE_UDPFECR) != 0 &&
+                xrdp_sec_send_multitransport_req(
+                    self, INITIATE_REQUEST_PROTOCOL_UDPFECR) != 0)
+        {
+            LOG(LOG_LEVEL_WARNING, "Can't send [MS-RDPBCGR] Initiate "
+                "Multitransport Request PDU. Continuing without UDP");
         }
 
         if (self->crypt_level == CRYPT_LEVEL_NONE
@@ -2352,9 +2520,25 @@ xrdp_sec_process_mcs_data(struct xrdp_sec *self)
                     return 1;
                 }
                 break;
-            /* CS_MCS_MSGCHANNEL 0xC006
-               CS_MULTITRANSPORT 0xC00A
-               SC_CORE           0x0C01
+            case SEC_TAG_CLI_MCS_MSGCHANNEL: /* CS_MCS_MSGCHANNEL 0xC006 */
+                /* TS_UD_CS_MCS_MSGCHANNEL: flags (unused) */
+                self->multitransport.client_msgchannel = 1;
+                LOG_DEVEL(LOG_LEVEL_DEBUG,
+                          "Received [MS-RDPBCGR] TS_UD_CS_MCS_MSGCHANNEL");
+                break;
+            case SEC_TAG_CLI_MULTITRANSPORT: /* CS_MULTITRANSPORT 0xC00A */
+                if (size < 8)
+                {
+                    LOG(LOG_LEVEL_WARNING, "Ignoring a [MS-RDPBCGR] "
+                        "TS_UD_CS_MULTITRANSPORT with length %d", size);
+                    break;
+                }
+                in_uint32_le(s, self->multitransport.client_flags);
+                LOG(LOG_LEVEL_DEBUG,
+                    "Received [MS-RDPBCGR] TS_UD_CS_MULTITRANSPORT "
+                    "flags 0x%8.8x", self->multitransport.client_flags);
+                break;
+            /* SC_CORE           0x0C01
                SC_SECURITY       0x0C02
                SC_NET            0x0C03
                SC_MCS_MSGCHANNEL 0x0C04

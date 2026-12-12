@@ -301,6 +301,14 @@ This parameter is effective only if \fBsecurity_layer\fP is set to \fBtls\fP or 
 If not specified, defaults to \fBnone\fP.
 
 .TP
+\fBenable_multitransport\fP=\fI[true|false]\fP
+If set to \fB1\fR, \fBtrue\fR or \fByes\fR, \fBxrdp\fR(8) offers clients
+a reliable UDP side channel (RDP multitransport). This needs
+\fBsecurity_layer\fP to be \fBtls\fP or \fBnegotiate\fP. Experimental:
+the UDP transport is not implemented yet, so clients fall back to TCP.
+If not specified, defaults to \fBfalse\fP.
+
+.TP
 \fBblack\fP=\fI000000\fP
 .TP
 \fBgrey\fP=\fIc0c0c0\fP

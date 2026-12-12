@@ -70,6 +70,8 @@ struct xrdp_mcs
     /* This boolean is set to indicate we're expecting channel join
      * requests as part of the connect sequence */
     int expecting_channel_join_requests;
+    /* [MS-RDPBCGR] MCS message channel ID, or 0 if not in use */
+    int msg_chanid;
 };
 
 /* fastpath */
@@ -96,6 +98,29 @@ struct xrdp_fastpath
 #define CRYPT_LEVEL_HIGH               0x00000003
 #define CRYPT_LEVEL_FIPS               0x00000004
 
+
+/* [MS-RDPBCGR] multitransport bootstrapping (1.3.1.1, phase 8) */
+enum xrdp_multitransport_state
+{
+    MT_STATE_NONE = 0,  /* No request sent */
+    MT_STATE_REQUESTED, /* Initiate Multitransport Request sent */
+    MT_STATE_ACCEPTED,  /* Client reported success (soft-sync only) */
+    MT_STATE_DECLINED   /* Client reported failure */
+};
+
+struct xrdp_multitransport
+{
+    /* Flags received in TS_UD_CS_MULTITRANSPORT */
+    unsigned int client_flags;
+    /* Flags sent in TS_UD_SC_MULTITRANSPORT. 0 = multitransport disabled */
+    unsigned int server_flags;
+    /* Set if the client sent TS_UD_CS_MCS_MSGCHANNEL */
+    int client_msgchannel;
+    enum xrdp_multitransport_state state;
+    int requested_protocol;
+    unsigned int request_id;
+    char cookie[MULTITRANSPORT_COOKIE_LEN];
+};
 
 /* sec */
 /* This contains sensitive security information, and should be non-paged */
@@ -136,6 +161,7 @@ struct xrdp_sec
     void *decrypt_fips_info;
     void *sign_fips_info;
     int is_security_header_present; /* boolean */
+    struct xrdp_multitransport multitransport;
 };
 
 struct xrdp_process;
@@ -372,6 +398,8 @@ int
 xrdp_mcs_incoming(struct xrdp_mcs *self);
 int
 xrdp_mcs_disconnect(struct xrdp_mcs *self);
+int
+xrdp_mcs_out_gcc_data(struct xrdp_sec *self);
 
 /* xrdp_sec.c */
 
