@@ -105,6 +105,26 @@ save_cdata(const char *cdata, int cdata_bytes)
 
 #endif
 
+#if defined(XRDP_BULK)
+/******************************************************************************/
+static int
+egfx_bulk_compress(struct xrdp_egfx_bulk *bulk, char **cdata, int *cdata_bytes,
+                   int *cflags, const char *data, int data_bytes)
+{
+    if (bulk == NULL || bulk->handle == NULL)
+    {
+        return RDP8_ERROR_PARAM;
+    }
+    if (bulk->flush)
+    {
+        *cflags |= BULK_PACKET_FLUSHED;
+        bulk->flush = 0;
+    }
+    return rdp8_compress(bulk->handle, cdata, cdata_bytes, cflags,
+                         data, data_bytes);
+}
+#endif
+
 /******************************************************************************/
 int
 xrdp_egfx_send_data(struct xrdp_egfx *egfx, const char *data, int bytes)
@@ -193,7 +213,7 @@ xrdp_egfx_create_surface(struct xrdp_egfx_bulk *bulk, int surface_id,
 #if defined(XRDP_BULK)
     cflags = BULK_PACKET_COMPR_TYPE_RDP8 | BULK_PACKET_COMPRESSED;
     SAVE_UDATA(s->iso_hdr, bytes);
-    error = rdp8_compress(bulk->handle, &cdata, &cdata_bytes, &cflags,
+    error = egfx_bulk_compress(bulk, &cdata, &cdata_bytes, &cflags,
                           s->iso_hdr, bytes);
     if (error == RDP8_ERROR_NONE)
     {
@@ -260,7 +280,7 @@ xrdp_egfx_delete_surface(struct xrdp_egfx_bulk *bulk, int surface_id)
 #if defined(XRDP_BULK)
     cflags = BULK_PACKET_COMPR_TYPE_RDP8 | BULK_PACKET_COMPRESSED;
     SAVE_UDATA(s->iso_hdr, bytes);
-    error = rdp8_compress(bulk->handle, &cdata, &cdata_bytes, &cflags,
+    error = egfx_bulk_compress(bulk, &cdata, &cdata_bytes, &cflags,
                           s->iso_hdr, bytes);
     if (error == RDP8_ERROR_NONE)
     {
@@ -329,7 +349,7 @@ xrdp_egfx_map_surface(struct xrdp_egfx_bulk *bulk, int surface_id,
 #if defined(XRDP_BULK)
     cflags = BULK_PACKET_COMPR_TYPE_RDP8 | BULK_PACKET_COMPRESSED;
     SAVE_UDATA(s->iso_hdr, bytes);
-    error = rdp8_compress(bulk->handle, &cdata, &cdata_bytes, &cflags,
+    error = egfx_bulk_compress(bulk, &cdata, &cdata_bytes, &cflags,
                           s->iso_hdr, bytes);
     if (error == RDP8_ERROR_NONE)
     {
@@ -407,7 +427,7 @@ xrdp_egfx_fill_surface(struct xrdp_egfx_bulk *bulk, int surface_id,
 #if defined(XRDP_BULK)
     cflags = BULK_PACKET_COMPR_TYPE_RDP8 | BULK_PACKET_COMPRESSED;
     SAVE_UDATA(s->iso_hdr, bytes);
-    error = rdp8_compress(bulk->handle, &cdata, &cdata_bytes, &cflags,
+    error = egfx_bulk_compress(bulk, &cdata, &cdata_bytes, &cflags,
                           s->iso_hdr, bytes);
     if (error == RDP8_ERROR_NONE)
     {
@@ -491,7 +511,7 @@ xrdp_egfx_surface_to_surface(struct xrdp_egfx_bulk *bulk, int src_surface_id,
 #if defined(XRDP_BULK)
     cflags = BULK_PACKET_COMPR_TYPE_RDP8 | BULK_PACKET_COMPRESSED;
     SAVE_UDATA(s->iso_hdr, bytes);
-    error = rdp8_compress(bulk->handle, &cdata, &cdata_bytes, &cflags,
+    error = egfx_bulk_compress(bulk, &cdata, &cdata_bytes, &cflags,
                           s->iso_hdr, bytes);
     if (error == RDP8_ERROR_NONE)
     {
@@ -563,7 +583,7 @@ xrdp_egfx_frame_start(struct xrdp_egfx_bulk *bulk, int frame_id, int timestamp)
 #if defined(XRDP_BULK)
     cflags = BULK_PACKET_COMPR_TYPE_RDP8 | BULK_PACKET_COMPRESSED;
     SAVE_UDATA(s->iso_hdr, bytes);
-    error = rdp8_compress(bulk->handle, &cdata, &cdata_bytes, &cflags,
+    error = egfx_bulk_compress(bulk, &cdata, &cdata_bytes, &cflags,
                           s->iso_hdr, bytes);
     if (error == RDP8_ERROR_NONE)
     {
@@ -631,7 +651,7 @@ xrdp_egfx_frame_end(struct xrdp_egfx_bulk *bulk, int frame_id)
 #if defined(XRDP_BULK)
     cflags = BULK_PACKET_COMPR_TYPE_RDP8 | BULK_PACKET_COMPRESSED;
     SAVE_UDATA(s->iso_hdr, bytes);
-    error = rdp8_compress(bulk->handle, &cdata, &cdata_bytes, &cflags,
+    error = egfx_bulk_compress(bulk, &cdata, &cdata_bytes, &cflags,
                           s->iso_hdr, bytes);
     if (error == RDP8_ERROR_NONE)
     {
@@ -701,7 +721,7 @@ xrdp_egfx_capsconfirm(struct xrdp_egfx_bulk *bulk, int version, int lflags)
 #if defined(XRDP_BULK)
     cflags = BULK_PACKET_COMPR_TYPE_RDP8 | BULK_PACKET_COMPRESSED;
     SAVE_UDATA(s->iso_hdr, bytes);
-    error = rdp8_compress(bulk->handle, &cdata, &cdata_bytes, &cflags,
+    error = egfx_bulk_compress(bulk, &cdata, &cdata_bytes, &cflags,
                           s->iso_hdr, bytes);
     if (error == RDP8_ERROR_NONE)
     {
@@ -733,6 +753,26 @@ xrdp_egfx_send_capsconfirm(struct xrdp_egfx *egfx, int version, int flags)
     free_stream(s);
     return error;
 }
+
+#if defined(XRDP_BULK)
+/******************************************************************************/
+static int
+egfx_codec_is_compressed(int codec_id)
+{
+    switch (codec_id)
+    {
+        case XR_RDPGFX_CODECID_CAVIDEO:
+        case XR_RDPGFX_CODECID_CAPROGRESSIVE:
+        case XR_RDPGFX_CODECID_AVC420:
+        case XR_RDPGFX_CODECID_CAPROGRESSIVE_V2:
+        case XR_RDPGFX_CODECID_AVC444:
+        case XR_RDPGFX_CODECID_AVC444V2:
+            return 1;
+        default:
+            return 0;
+    }
+}
+#endif
 
 /******************************************************************************/
 struct stream *
@@ -792,7 +832,7 @@ xrdp_egfx_wire_to_surface1(struct xrdp_egfx_bulk *bulk, int surface_id,
     bytes = (int) (s->p - s->sec_hdr);
     cflags = BULK_PACKET_COMPR_TYPE_RDP8 | BULK_PACKET_COMPRESSED;
     SAVE_UDATA(s->sec_hdr, bytes);
-    error = rdp8_compress(bulk->handle, &cdata, &cdata_bytes, &cflags,
+    error = egfx_bulk_compress(bulk, &cdata, &cdata_bytes, &cflags,
                           s->sec_hdr, bytes);
     if (error == RDP8_ERROR_NONE)
     {
@@ -817,9 +857,13 @@ xrdp_egfx_wire_to_surface1(struct xrdp_egfx_bulk *bulk, int surface_id,
             segment_size = MAX_PART_SIZE;
         }
 #if defined(XRDP_BULK)
-        cflags = BULK_PACKET_COMPR_TYPE_RDP8 | BULK_PACKET_COMPRESSED;
+        cflags = BULK_PACKET_COMPR_TYPE_RDP8;
+        if (!egfx_codec_is_compressed(codec_id))
+        {
+            cflags |= BULK_PACKET_COMPRESSED;
+        }
         SAVE_UDATA(bitmap_data8 + index, segment_size);
-        error = rdp8_compress(bulk->handle, &cdata, &cdata_bytes, &cflags,
+        error = egfx_bulk_compress(bulk, &cdata, &cdata_bytes, &cflags,
                               bitmap_data8 + index, segment_size);
         if (error == RDP8_ERROR_NONE)
         {
@@ -934,7 +978,7 @@ xrdp_egfx_wire_to_surface2(struct xrdp_egfx_bulk *bulk, int surface_id,
     bytes = (int) (s->p - s->sec_hdr);
     cflags = BULK_PACKET_COMPR_TYPE_RDP8 | BULK_PACKET_COMPRESSED;
     SAVE_UDATA(s->sec_hdr, bytes);
-    error = rdp8_compress(bulk->handle, &cdata, &cdata_bytes, &cflags,
+    error = egfx_bulk_compress(bulk, &cdata, &cdata_bytes, &cflags,
                           s->sec_hdr, bytes);
     if (error == RDP8_ERROR_NONE)
     {
@@ -957,9 +1001,13 @@ xrdp_egfx_wire_to_surface2(struct xrdp_egfx_bulk *bulk, int surface_id,
             segment_size = MAX_PART_SIZE;
         }
 #if defined(XRDP_BULK)
-        cflags = BULK_PACKET_COMPR_TYPE_RDP8 | BULK_PACKET_COMPRESSED;
+        cflags = BULK_PACKET_COMPR_TYPE_RDP8;
+        if (!egfx_codec_is_compressed(codec_id))
+        {
+            cflags |= BULK_PACKET_COMPRESSED;
+        }
         SAVE_UDATA(bitmap_data8 + index, segment_size);
-        error = rdp8_compress(bulk->handle, &cdata, &cdata_bytes, &cflags,
+        error = egfx_bulk_compress(bulk, &cdata, &cdata_bytes, &cflags,
                               bitmap_data8 + index, segment_size);
         if (error == RDP8_ERROR_NONE)
         {
@@ -1106,7 +1154,7 @@ xrdp_egfx_reset_graphics(struct xrdp_egfx_bulk *bulk, int width, int height,
     bytes = (int) (s->end - s->iso_hdr);
     cflags = BULK_PACKET_COMPR_TYPE_RDP8 | BULK_PACKET_COMPRESSED;
     SAVE_UDATA(s->iso_hdr, bytes);
-    error = rdp8_compress(bulk->handle, &cdata, &cdata_bytes, &cflags,
+    error = egfx_bulk_compress(bulk, &cdata, &cdata_bytes, &cflags,
                           s->iso_hdr, bytes);
     if (error == RDP8_ERROR_NONE)
     {

@@ -866,6 +866,9 @@ xrdp_mm_pipeline_create_cmd(struct xrdp_mm *self, int cmd_id, int payload_bytes,
 
     if (self->encoder == NULL)
     {
+        LOG(LOG_LEVEL_WARNING,
+            "xrdp_mm_pipeline_create_cmd: encoder is NULL (cmd_id 0x%4.4X)",
+            cmd_id);
         return NULL;
     }
     enc = g_new0(struct xrdp_enc_data, 1);
@@ -920,7 +923,7 @@ xrdp_mm_pipeline_capsconfirm(struct xrdp_mm *self, int version, int flags)
     enc = xrdp_mm_pipeline_create_cmd(self, XR_RDPGFX_CMDID_CAPSCONFIRM, 8, &ls);
     if (enc == NULL)
     {
-        return self->encoder == NULL ? 0 : 1;
+        return 1;
     }
     out_uint32_le(&ls, version);
     out_uint32_le(&ls, flags);
@@ -943,7 +946,7 @@ xrdp_mm_pipeline_reset_graphics(struct xrdp_mm *self, int width, int height,
                                       12 + num_monitors * 20, &ls);
     if (enc == NULL)
     {
-        return self->encoder == NULL ? 0 : 1;
+        return 1;
     }
     out_uint32_le(&ls, width);
     out_uint32_le(&ls, height);
@@ -982,7 +985,7 @@ xrdp_mm_pipeline_create_surface(struct xrdp_mm *self, int surface_id,
     enc = xrdp_mm_pipeline_create_cmd(self, XR_RDPGFX_CMDID_CREATESURFACE, 7, &ls);
     if (enc == NULL)
     {
-        return self->encoder == NULL ? 0 : 1;
+        return 1;
     }
     out_uint16_le(&ls, surface_id);
     out_uint16_le(&ls, width);
@@ -1003,7 +1006,7 @@ xrdp_mm_pipeline_map_surface(struct xrdp_mm *self, int surface_id,
     enc = xrdp_mm_pipeline_create_cmd(self, XR_RDPGFX_CMDID_MAPSURFACETOOUTPUT, 10, &ls);
     if (enc == NULL)
     {
-        return self->encoder == NULL ? 0 : 1;
+        return 1;
     }
     out_uint16_le(&ls, surface_id);
     out_uint32_le(&ls, x);
@@ -1024,7 +1027,7 @@ xrdp_mm_pipeline_frame_start(struct xrdp_mm *self, int frame_id, int timestamp)
     enc = xrdp_mm_pipeline_create_cmd(self, XR_RDPGFX_CMDID_STARTFRAME, 8, &ls);
     if (enc == NULL)
     {
-        return self->encoder == NULL ? 0 : 1;
+        return 1;
     }
     out_uint32_le(&ls, frame_id);
     out_uint32_le(&ls, timestamp);
@@ -1042,7 +1045,7 @@ xrdp_mm_pipeline_frame_end(struct xrdp_mm *self, int frame_id)
     enc = xrdp_mm_pipeline_create_cmd(self, XR_RDPGFX_CMDID_ENDFRAME, 4, &ls);
     if (enc == NULL)
     {
-        return self->encoder == NULL ? 0 : 1;
+        return 1;
     }
     out_uint32_le(&ls, frame_id);
     return xrdp_mm_pipeline_send_cmd(self, enc);
@@ -1067,7 +1070,7 @@ xrdp_mm_pipeline_wire_to_surface1(struct xrdp_mm *self, int surface_id,
                                       payload_bytes, &ls);
     if (enc == NULL)
     {
-        return self->encoder == NULL ? 0 : 1;
+        return 1;
     }
     out_uint16_le(&ls, surface_id);
     out_uint16_le(&ls, codec_id);
@@ -1078,23 +1081,6 @@ xrdp_mm_pipeline_wire_to_surface1(struct xrdp_mm *self, int surface_id,
     out_uint16_le(&ls, dest_rect->y2);
     out_uint32_le(&ls, bitmap_data_length);
     out_uint8a(&ls, bitmap_data, bitmap_data_length);
-    return xrdp_mm_pipeline_send_cmd(self, enc);
-}
-
-/*****************************************************************************/
-/* send thought the gfx pipeline */
-static int
-xrdp_mm_pipeline_delete_surface(struct xrdp_mm *self, int surface_id)
-{
-    XRDP_ENC_DATA *enc;
-    struct stream ls;
-
-    enc = xrdp_mm_pipeline_create_cmd(self, XR_RDPGFX_CMDID_DELETESURFACE, 2, &ls);
-    if (enc == NULL)
-    {
-        return self->encoder == NULL ? 0 : 1;
-    }
-    out_uint16_le(&ls, surface_id);
     return xrdp_mm_pipeline_send_cmd(self, enc);
 }
 
@@ -1418,13 +1404,13 @@ xrdp_mm_egfx_delete_surfaces(struct xrdp_mm *self)
               "monitor count %d", count);
     if (count < 1)
     {
-        xrdp_mm_pipeline_delete_surface(self, self->egfx->surface_id);
+        xrdp_egfx_send_delete_surface(self->egfx, self->egfx->surface_id);
     }
     else
     {
         for (index = 0; index < count; index++)
         {
-            xrdp_mm_pipeline_delete_surface(self, index);
+            xrdp_egfx_send_delete_surface(self->egfx, index);
         }
     }
     return 0;
@@ -1525,7 +1511,8 @@ xrdp_mm_egfx_caps_advertise(void *user, int caps_count,
     for (index = 0 ; index < co->codec_count ; ++index)
     {
 #if defined(XRDP_H264)
-        if (co->codecs[index] == XTC_H264 && best_h264_index >= 0)
+        if (co->codecs[index] == XTC_H264 && best_h264_index >= 0 &&
+            self->libh264_loaded)
         {
             LOG(LOG_LEVEL_INFO, "Matched H264 mode");
             best_index = best_h264_index;
@@ -1546,6 +1533,15 @@ xrdp_mm_egfx_caps_advertise(void *user, int caps_count,
     if (best_index >= 0)
     {
         self->encoder = xrdp_encoder_create(self);
+        if (self->encoder == NULL || !self->encoder->gfx)
+        {
+            best_index = -1;
+            self->egfx_flags = 0;
+        }
+    }
+
+    if (best_index >= 0)
+    {
         LOG(LOG_LEVEL_INFO, "  replying version 0x%8.8x flags 0x%8.8x",
             ver_flags[best_index].version, ver_flags[best_index].flags);
         error = xrdp_mm_pipeline_capsconfirm(self,
@@ -1954,17 +1950,18 @@ process_display_control_monitor_layout_data(struct xrdp_wm *wm)
         case WMRZ_EGFX_RESET_GRAPHICS:
             // EGFX only. Delete the surfaces and send a 'reset graphics'
             // command to resize the client. For EGFX, that's all we
-            // need to do.
+            // need to do. The encoder thread was deleted in
+            // WMRZ_ENCODER_DELETE, so send directly on the main thread.
             xrdp_mm_egfx_delete_surfaces(mm);
-            error = xrdp_mm_pipeline_reset_graphics(mm,
-                                                    desc_width, desc_height,
-                                                    description->description.monitorCount,
-                                                    description->description.minfo);
+            error = xrdp_egfx_send_reset_graphics(mm->egfx,
+                                                  desc_width, desc_height,
+                                                  description->description.monitorCount,
+                                                  description->description.minfo);
             if (error != 0)
             {
                 LOG_DEVEL(LOG_LEVEL_INFO,
                           "process_display_control_monitor_layout_data:"
-                          " xrdp_mm_pipeline_reset_graphics failed %d", error);
+                          " xrdp_egfx_send_reset_graphics failed %d", error);
                 return advance_error(error, mm);
             }
             advance_resize_state_machine(mm, WMRZ_SERVER_MONITOR_RESIZE);
@@ -3491,6 +3488,12 @@ xrdp_mm_display_server_connect(struct xrdp_mm *self)
 {
     int rv = 0;
 
+    if (self->login_frame_id > 0)
+    {
+        /* Advance past the last login-screen frame ID so session frame 0
+           cannot collide with it and late login ACKs always subtract to < 0. */
+        self->login_frame_id++;
+    }
     if (self->encoder != NULL)
     {
         self->encoder->frame_id_offset = self->login_frame_id;

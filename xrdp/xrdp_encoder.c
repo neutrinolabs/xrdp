@@ -435,6 +435,13 @@ xrdp_encoder_delete(struct xrdp_encoder *self)
     /* cleanup fifos */
     fifo_delete(self->fifo_to_proc, NULL);
     fifo_delete(self->fifo_processed, NULL);
+    /* Dropping fifo_processed may discard already-compressed PDUs, so
+       flush the bulk compressor history before the next compress call. */
+    if (self->mm != NULL && self->mm->egfx != NULL &&
+        self->mm->egfx->bulk != NULL)
+    {
+        self->mm->egfx->bulk->flush = 1;
+    }
     tc_mutex_delete(self->mutex);
     g_free(self);
 }
