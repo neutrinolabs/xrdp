@@ -2192,12 +2192,13 @@ xrdp_mm_drdynvc_open_response(struct xrdp_process *id, int chan_id,
         return 1;
     }
     out_uint32_le(s, 0); /* version */
-    out_uint32_le(s, 24); /* size */
+    out_uint32_le(s, 28); /* size */
     out_uint32_le(s, 13); /* msg id */
-    out_uint32_le(s, 16); /* size */
+    out_uint32_le(s, 20); /* size */
     chansrv_chan_id = wm->mm->xr2cr_cid_map[chan_id];
     out_uint32_le(s, chansrv_chan_id);
     out_uint32_le(s, creation_status); /* status */
+    out_uint32_le(s, chan_id); /* wire ID, optional for older chansrv */
     s_mark_end(s);
     return trans_write_copy(trans);
 }
