@@ -92,6 +92,9 @@
    the ClearCodec Codec (sections 2.2.4.1 and 3.3.8.1). */
 #define XR_RDPGFX_CODECID_CLEARCODEC        0x0008
 /* The bitmap data encapsulated in the bitmapData field is compressed using
+   the RemoteFX Progressive Codec (sections 2.2.4.2 and 3.3.8.2). */
+#define XR_RDPGFX_CODECID_CAPROGRESSIVE     0x0009
+/* The bitmap data encapsulated in the bitmapData field is compressed using
    the Planar Codec ([MS-RDPEGDI] sections 2.2.2.5.1 and 3.1.9). */
 #define XR_RDPGFX_CODECID_PLANAR            0x000A
 /* The bitmap data encapsulated in the bitmapData field is compressed using
@@ -100,6 +103,9 @@
 /* The bitmap data encapsulated in the bitmapData field is compressed using
    the Alpha Codec (section 2.2.4.3). */
 #define XR_RDPGFX_CODECID_ALPHA             0x000C
+/* The bitmap data encapsulated in the bitmapData field is compressed using
+   the RemoteFX Progressive Codec v2. */
+#define XR_RDPGFX_CODECID_CAPROGRESSIVE_V2  0x000D
 /* The bitmap data encapsulated in the bitmapData field is compressed using
    the MPEG-4 AVC/H.264 Codec in YUV444 mode (section 2.2.4.5). */
 #define XR_RDPGFX_CODECID_AVC444            0x000E
@@ -137,6 +143,7 @@ struct xrdp_egfx
 struct xrdp_egfx_bulk
 {
     void *handle;
+    int flush;
 };
 
 int
