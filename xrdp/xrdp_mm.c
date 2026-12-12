@@ -1306,6 +1306,8 @@ xrdp_mm_egfx_caps_advertise(void *user, int caps_count,
 
     if (best_index >= 0)
     {
+        const bool replacing_encoder = self->encoder != NULL;
+
         LOG(LOG_LEVEL_INFO, "  replying version 0x%8.8x flags 0x%8.8x",
             ver_flags[best_index].version, ver_flags[best_index].flags);
         error = xrdp_egfx_send_capsconfirm(self->egfx,
@@ -1320,10 +1322,26 @@ xrdp_mm_egfx_caps_advertise(void *user, int caps_count,
         LOG(LOG_LEVEL_INFO, "xrdp_mm_egfx_caps_advertise: xrdp_egfx_send_reset_graphics "
             "error %d monitorCount %d",
             error, self->wm->client_info->display_sizes.monitorCount);
+
+        if (replacing_encoder)
+        {
+            xrdp_encoder_delete(self->encoder);
+            self->encoder = NULL;
+        }
+
         self->egfx_up = 1;
         xrdp_mm_egfx_create_surfaces(self);
         self->encoder = xrdp_encoder_create(self);
         xrdp_mm_egfx_invalidate_wm_screen(self);
+
+        struct xrdp_mod *module = self->mod;
+        if (replacing_encoder && module != NULL && self->mod_handle != 0)
+        {
+            // As during resize, release frames from the old encoder
+            // before asking the module to redraw the new GFX surfaces.
+            module->mod_frame_ack(module, 0, INT_MAX);
+            xrdp_bitmap_invalidate(screen, 0);
+        }
 
         LOG(LOG_LEVEL_INFO, "xrdp_mm_egfx_caps_advertise: egfx created.");
         if (self->gfx_delay_autologin)
