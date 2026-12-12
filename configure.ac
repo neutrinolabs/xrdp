@@ -520,8 +520,10 @@ fi
 nla_ssl_conflict=no
 if test "x$have_nla" = xyes; then
   AC_MSG_CHECKING([whether the GSSAPI library can be used with this SSL library])
-  case `$KRB5_CONFIG --vendor 2>/dev/null` in
-    *Heimdal*)
+  # Heimdal's krb5-config prints "Heimdal" for --vendor; FreeBSD's has no
+  # --vendor and prints "FreeBSD heimdal" for --version.
+  case `$KRB5_CONFIG --vendor 2>/dev/null; $KRB5_CONFIG --version 2>/dev/null` in
+    *[[Hh]]eimdal*)
       save_CPPFLAGS="$CPPFLAGS"
       CPPFLAGS="$CPPFLAGS $OPENSSL_CFLAGS"
       AC_COMPILE_IFELSE(
