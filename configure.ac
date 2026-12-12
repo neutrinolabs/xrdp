@@ -513,10 +513,42 @@ if test "x$enable_nla" != xno; then
   fi
 fi
 
+# Heimdal as shipped with FreeBSD 14 loads an OpenSSL 3 provider from the
+# base libcrypto when it creates a krb5 context. If xrdp is linked with
+# LibreSSL, the base libcrypto's symbols resolve to LibreSSL's in the same
+# process and the first GSSAPI call crashes, so don't build NLA then.
+nla_ssl_conflict=no
+if test "x$have_nla" = xyes; then
+  AC_MSG_CHECKING([whether the GSSAPI library can be used with this SSL library])
+  case `$KRB5_CONFIG --vendor 2>/dev/null` in
+    *Heimdal*)
+      save_CPPFLAGS="$CPPFLAGS"
+      CPPFLAGS="$CPPFLAGS $OPENSSL_CFLAGS"
+      AC_COMPILE_IFELSE(
+        [AC_LANG_PROGRAM([[#include <openssl/opensslv.h>]],
+                         [[#ifdef LIBRESSL_VERSION_NUMBER
+                           #error LibreSSL
+                           #endif]])],
+        [], [nla_ssl_conflict=yes])
+      CPPFLAGS="$save_CPPFLAGS"
+      ;;
+  esac
+  if test "x$nla_ssl_conflict" = xyes; then
+    AC_MSG_RESULT([no, Heimdal with LibreSSL])
+    have_nla=no
+  else
+    AC_MSG_RESULT([yes])
+  fi
+fi
+
 if test "x$have_nla" = xyes; then
   AC_DEFINE([XRDP_NLA], [1], [Build Network Level Authentication support])
   AC_SUBST([GSSAPI_CFLAGS])
   AC_SUBST([GSSAPI_LIBS])
+elif test "x$nla_ssl_conflict" = xyes && test "x$enable_nla" = xyes; then
+  AC_MSG_ERROR([NLA requested, but Heimdal GSSAPI cannot be used with LibreSSL])
+elif test "x$nla_ssl_conflict" = xyes; then
+  AC_MSG_NOTICE([Heimdal GSSAPI cannot be used with LibreSSL; NLA support will not be built])
 elif test "x$enable_nla" = xyes; then
   AC_MSG_ERROR([NLA requested but GSSAPI development files were not found])
 elif test "x$enable_nla" = xauto; then

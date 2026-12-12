@@ -94,6 +94,12 @@ with the Kerberos GSSAPI implementation. NTLM fallback is available only when
 an external mechanism such as `gss-ntlmssp` and its credential provider are
 installed and configured; xrdp does not include an NTLM implementation.
 
+On FreeBSD 14, the base system's Heimdal GSSAPI cannot be used when xrdp is
+built against LibreSSL: Heimdal loads an OpenSSL 3 provider from the base
+`libcrypto`, whose symbols then resolve to LibreSSL's in the same process, and
+the first GSSAPI call crashes. `configure` does not build NLA in that
+combination. FreeBSD 15 uses MIT Kerberos and is not affected.
+
 Windows clients need `gss-ntlmssp` 1.3.1 or later for NTLM. Earlier versions,
 including 1.2.0 as packaged by Ubuntu 24.04, add an empty `MsvAvFlags` entry
 to the NTLM challenge. Windows computes the message integrity code (MIC) over
