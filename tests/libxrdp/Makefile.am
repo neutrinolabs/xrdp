@@ -18,7 +18,8 @@ test_libxrdp_SOURCES = \
     test_xrdp_sec_process_mcs_data_monitors.c \
     test_xrdp_orders.c \
     test_xrdp_multitransport.c \
-    test_xrdp_rdpeudp.c
+    test_xrdp_rdpeudp.c \
+    test_xrdp_rdpeudp_conn.c
 
 test_libxrdp_CFLAGS = \
     @CHECK_CFLAGS@

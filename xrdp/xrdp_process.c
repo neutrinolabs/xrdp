@@ -300,6 +300,8 @@ xrdp_process_main_loop(struct xrdp_process *self)
                                   wobjs, &wobjs_count, &timeout);
             trans_get_wait_objs_rw(self->server_trans, robjs, &robjs_count,
                                    wobjs, &wobjs_count, &timeout);
+            libxrdp_udp_get_wait_objs(self->session, robjs, &robjs_count,
+                                      &timeout);
             /* wait */
             if (g_obj_wait(robjs, robjs_count, wobjs, wobjs_count, timeout) != 0)
             {
@@ -325,6 +327,8 @@ xrdp_process_main_loop(struct xrdp_process *self)
             {
                 xrdp_process_mt_recv(self);
             }
+
+            libxrdp_udp_check_wait_objs(self->session);
 
             if (xrdp_wm_check_wait_objs(self->wm) != 0)
             {

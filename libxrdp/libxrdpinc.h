@@ -476,4 +476,18 @@ int
 libxrdp_udp_attach(struct xrdp_session *session, int sck,
                    const char *syn, int syn_len);
 
+/**
+ * Adds the UDP side channel's socket, if any, to a wait list, and
+ * shortens *timeout to its next timer
+ */
+int
+libxrdp_udp_get_wait_objs(struct xrdp_session *session, tbus *objs,
+                          int *count, int *timeout);
+
+/**
+ * Processes datagrams and timers on the UDP side channel, if any
+ */
+int
+libxrdp_udp_check_wait_objs(struct xrdp_session *session);
+
 #endif

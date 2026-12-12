@@ -207,6 +207,7 @@ xrdp_sec_delete(struct xrdp_sec *self)
     }
     int nonpaged = self->nonpaged;
 
+    xrdp_rdpeudp_detach(&self->multitransport, "the RDP connection ended");
     xrdp_channel_delete(self->chan_layer);
     xrdp_mcs_delete(self->mcs_layer);
     xrdp_fastpath_delete(self->fastpath_layer);
@@ -1405,6 +1406,7 @@ xrdp_sec_process_multitransport_rsp(struct xrdp_sec *self, struct stream *s)
         mt->state = MT_STATE_DECLINED;
         LOG(LOG_LEVEL_INFO, "Client could not open a UDP side channel "
             "(hrResponse 0x%8.8x). Continuing over TCP only", hr);
+        xrdp_rdpeudp_detach(mt, "the client reported failure over TCP");
     }
 
     return 0;

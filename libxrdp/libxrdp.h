@@ -124,6 +124,10 @@ struct xrdp_multitransport
     unsigned int request_id;
     /* Chosen by the xrdp listener, which routes UDP on its hash */
     char cookie[MULTITRANSPORT_COOKIE_LEN];
+    /* [MS-RDPEUDP] side channel, if one is attached */
+    struct rdpeudp_conn *udp_conn;
+    int udp_sck;
+    unsigned int udp_bytes_received;
 };
 
 /* sec */
@@ -404,6 +408,10 @@ int
 xrdp_mcs_disconnect(struct xrdp_mcs *self);
 int
 xrdp_mcs_out_gcc_data(struct xrdp_sec *self);
+
+/* xrdp_rdpeudp.c */
+void
+xrdp_rdpeudp_detach(struct xrdp_multitransport *mt, const char *reason);
 
 /* xrdp_sec.c */
 
