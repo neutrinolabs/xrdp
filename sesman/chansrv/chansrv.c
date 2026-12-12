@@ -98,7 +98,6 @@ struct chansrv_drdynvc
     int chan_id;
     int status; /* see CHANSRV_DRDYNVC_STATUS_* */
     int flags;
-    int framed_api;
     int wire_id;
     struct dyn_dechunker *dc; // Use to dechunk fragments
     int (*open_response)(int chan_id, int creation_status);
@@ -116,7 +115,6 @@ struct xrdp_api_data
     int chan_flags;
     int chan_id;
     struct vc_dechunker *vc_dc;  // Used for static channel connections
-    int framed;
     int remaining; /* bytes left in current incoming DVC message */
     int waiting_close;
 };
@@ -724,7 +722,8 @@ process_message_drdynvc_close_response(struct stream *s)
     }
     drdynvc = g_drdynvcs + chan_id;
     if (drdynvc->status != CHANSRV_DRDYNVC_STATUS_CLOSE_SENT &&
-            !(drdynvc->framed_api && drdynvc->status == CHANSRV_DRDYNVC_STATUS_OPEN))
+            !(drdynvc->xrdp_api_trans != NULL &&
+              drdynvc->status == CHANSRV_DRDYNVC_STATUS_OPEN))
     {
         LOG_DEVEL(LOG_LEVEL_ERROR, "process_message_drdynvc_close_response: status not right");
         return 0;
@@ -934,7 +933,6 @@ chansrv_drdynvc_open(const char *name, int flags,
         {
             *chan_id = lchan_id;
         }
-        g_drdynvcs[lchan_id].framed_api = 0;
         g_drdynvcs[lchan_id].xrdp_api_trans = NULL;
         g_drdynvcs[lchan_id].open_response = procs->open_response;
         g_drdynvcs[lchan_id].close_response = procs->close_response;
@@ -1306,11 +1304,7 @@ my_api_open_response(int chan_id, int creation_status)
     if (trans == NULL)
     {
         /* Local caller left before the CREATE response. */
-        if (dvc->framed_api)
-        {
-            return creation_status == 0 ? chansrv_drdynvc_close(chan_id) : 0;
-        }
-        return 1;
+        return creation_status == 0 ? chansrv_drdynvc_close(chan_id) : 0;
     }
     s = trans_get_out_s(trans, 8192);
     if (s == NULL)
@@ -1318,14 +1312,11 @@ my_api_open_response(int chan_id, int creation_status)
         return 1;
     }
     out_uint32_pe(s, creation_status);
-    if (dvc->framed_api)
+    out_uint32_pe(s, dvc->wire_id);
+    if (creation_status != 0)
     {
-        out_uint32_pe(s, dvc->wire_id);
-        if (creation_status != 0)
-        {
-            ((struct xrdp_api_data *)trans->callback_data)->chan_id = -1;
-            dvc->xrdp_api_trans = NULL;
-        }
+        ((struct xrdp_api_data *)trans->callback_data)->chan_id = -1;
+        dvc->xrdp_api_trans = NULL;
     }
     s_mark_end(s);
     if (trans_write_copy(trans) != 0)
@@ -1346,7 +1337,7 @@ my_api_close_response(int chan_id)
         return 1;
     }
     trans = dvc->xrdp_api_trans;
-    if (dvc->framed_api && trans != NULL)
+    if (trans != NULL)
     {
         struct xrdp_api_data *ad = (struct xrdp_api_data *)trans->callback_data;
         ad->chan_id = -1;
@@ -1377,17 +1368,26 @@ my_api_close_response(int chan_id)
 /* The first fragment carries the total; a DATA without a preceding
  * DATA_FIRST is a complete message. Send the length exactly once. */
 static int
-framed_dvc_fragment(struct trans *trans, const char *data, int bytes, int total,
-                    int is_first)
+send_api_fragment(int chan_id, struct stream *s, int total, int is_first)
 {
-    struct xrdp_api_data *ad = (struct xrdp_api_data *)trans->callback_data;
+    struct chansrv_drdynvc *dvc = get_api_dvc(chan_id);
+    struct trans *trans;
+    struct xrdp_api_data *ad;
     struct stream *out;
-    int start = (ad->remaining == 0);
+    int bytes = s_rem(s);
+    int start;
 
-    if (trans->status != TRANS_STATUS_UP)
+    if (dvc == NULL)
+    {
+        return 1;
+    }
+    trans = dvc->xrdp_api_trans;
+    if (trans == NULL || trans->status != TRANS_STATUS_UP)
     {
         return 0;
     }
+    ad = (struct xrdp_api_data *)trans->callback_data;
+    start = (ad->remaining == 0);
     if (bytes <= 0 || bytes > XRDPAPI_DVC_PDU_MAX ||
             (is_first && (!start || total < bytes || total > XRDPAPI_DVC_PDU_MAX)) ||
             (!start && bytes > ad->remaining))
@@ -1409,7 +1409,7 @@ framed_dvc_fragment(struct trans *trans, const char *data, int bytes, int total,
     {
         out_uint32_le(out, ad->remaining);
     }
-    out_uint8a(out, data, bytes);
+    out_uint8a(out, s->p, bytes);
     s_mark_end(out);
     ad->remaining -= bytes;
     if (trans_write_copy(trans) != 0)
@@ -1419,75 +1419,18 @@ framed_dvc_fragment(struct trans *trans, const char *data, int bytes, int total,
     return 0;
 }
 
+/*****************************************************************************/
 static int
 my_api_data_first(int chan_id, struct stream *s, int total_bytes)
 {
-    struct chansrv_drdynvc *dvc = get_api_dvc(chan_id);
-    struct trans *trans;
-    struct stream *out_s;
-    int bytes = s_rem(s);
-    //g_writeln("my_api_data_first: bytes %d total_bytes %d", bytes, total_bytes);
-    if (dvc == NULL)
-    {
-        return 1;
-    }
-    trans = dvc->xrdp_api_trans;
-    if (dvc->framed_api)
-    {
-        return trans == NULL ? 0 : framed_dvc_fragment(trans, s->p, bytes, total_bytes, 1);
-    }
-    if (trans == NULL)
-    {
-        return 1;
-    }
-    out_s = trans_get_out_s(trans, bytes);
-    if (out_s == NULL)
-    {
-        return 1;
-    }
-    out_uint8a(out_s, s->p, bytes);
-    s_mark_end(out_s);
-    if (trans_write_copy(trans) != 0)
-    {
-        return 1;
-    }
-    return 0;
+    return send_api_fragment(chan_id, s, total_bytes, 1);
 }
 
 /*****************************************************************************/
 static int
 my_api_data(int chan_id, struct stream *s)
 {
-    struct chansrv_drdynvc *dvc = get_api_dvc(chan_id);
-    struct trans *trans;
-    struct stream *out_s;
-    int bytes = s_rem(s);
-
-    if (dvc == NULL)
-    {
-        return 1;
-    }
-    trans = dvc->xrdp_api_trans;
-    if (dvc->framed_api)
-    {
-        return trans == NULL ? 0 : framed_dvc_fragment(trans, s->p, bytes, 0, 0);
-    }
-    if (trans == NULL)
-    {
-        return 1;
-    }
-    out_s = trans_get_out_s(trans, bytes);
-    if (out_s == NULL)
-    {
-        return 1;
-    }
-    out_uint8a(out_s, s->p, bytes);
-    s_mark_end(out_s);
-    if (trans_write_copy(trans) != 0)
-    {
-        return 1;
-    }
-    return 0;
+    return send_api_fragment(chan_id, s, 0, 0);
 }
 
 /*
@@ -1505,20 +1448,14 @@ handle_xrdpapi_connection_request(struct trans *trans)
     in_uint8a(s, &connect_data, sizeof(connect_data));
     connect_data.name[MAX_DVC_NAME_LEN] = '\0';
     //LOG_DEVEL(LOG_LEVEL_DEBUG, "my_api_trans_data_in: chan_name %s chan_flags 0x%8.8x", connect_data.name, connect_data.flags);
-    ad->framed = connect_data.version == XRDPAPI_FRAMED_DVC_VERSION;
-    if (ad->framed && (connect_data.private_chan != 0 || connect_data.flags != 1 ||
-                       !g_session_state.is_connected))
-    {
-        return 1;
-    }
-    if (!ad->framed && connect_data.version != XRDPAPI_CONNECT_PDU_VERSION)
-    {
-        return 1;
-    }
     ad->chan_flags = connect_data.flags;
 
     if (connect_data.flags == 0 || connect_data.private_chan != 0)
     {
+        if (connect_data.version != XRDPAPI_CONNECT_SVC_VERSION)
+        {
+            return 1;
+        }
         /* SVC (or private) */
         if (connect_data.private_chan >= CHAN_ID_XRDP_BASE &&
                 connect_data.private_chan < CHAN_ID_XRDP_MAX)
@@ -1581,8 +1518,13 @@ handle_xrdpapi_connection_request(struct trans *trans)
     }
     else
     {
-        /* DVS */
+        /* DVC */
         struct chansrv_drdynvc_procs procs;
+        if (connect_data.version != XRDPAPI_CONNECT_DVC_VERSION ||
+                !g_session_state.is_connected)
+        {
+            return 1;
+        }
         g_memset(&procs, 0, sizeof(procs));
         procs.open_response = my_api_open_response;
         procs.close_response = my_api_close_response;
@@ -1594,7 +1536,6 @@ handle_xrdpapi_connection_request(struct trans *trans)
         //          "chan_id %d", rv, ad->chan_id);
         if (rv == 0)
         {
-            g_drdynvcs[ad->chan_id].framed_api = ad->framed;
             g_drdynvcs[ad->chan_id].xrdp_api_trans = trans;
         }
     }
@@ -1633,9 +1574,9 @@ my_api_trans_data_in(struct trans *trans)
         }
         init_stream(s, 0);
         trans->extra_flags = 2; // Mark the connection phase as complete
-        trans->header_size = ad->framed ? 4 : 0;
+        trans->header_size = ad->chan_flags != 0 ? 4 : 0;
     }
-    else if (ad->framed)
+    else if (ad->chan_flags != 0)
     {
         if (ad->chan_id < 1 ||
                 g_drdynvcs[ad->chan_id].xrdp_api_trans != trans ||
@@ -1681,24 +1622,10 @@ my_api_trans_data_in(struct trans *trans)
             //LOG_DEVEL(LOG_LEVEL_DEBUG, "my_api_trans_data_in: disconnect");
             return 1;
         }
-        if (ad->chan_flags == 0)
+        if (ad->chan_id != CHAN_ID_XRDP_SESSION_INFO)
         {
-            if (ad->chan_id == CHAN_ID_XRDP_SESSION_INFO)
-            {
-                // Ignore data sent to this channel
-                rv = 0;
-            }
-            else
-            {
-                /* SVC */
-                rv = send_channel_data(ad->chan_id, s->data, bytes);
-            }
-        }
-        else
-        {
-            /* DVS */
-            //LOG_DEVEL(LOG_LEVEL_DEBUG, "my_api_trans_data_in: s->size %d bytes %d", s->size, bytes);
-            rv = chansrv_drdynvc_send_data(ad->chan_id, s->data, bytes);
+            /* SVC */
+            rv = send_channel_data(ad->chan_id, s->data, bytes);
         }
         init_stream(s, 0);
     }
@@ -1877,8 +1804,7 @@ api_con_trans_list_check_wait_objs(void)
                 ad = (struct xrdp_api_data *) (ltran->callback_data);
                 if (ad->chan_flags != 0 && ad->chan_id >= 1 &&
                         g_drdynvcs[ad->chan_id].xrdp_api_trans == ltran &&
-                        (!ad->framed ||
-                         g_drdynvcs[ad->chan_id].status == CHANSRV_DRDYNVC_STATUS_OPEN))
+                        g_drdynvcs[ad->chan_id].status == CHANSRV_DRDYNVC_STATUS_OPEN)
                 {
                     chansrv_drdynvc_close(ad->chan_id);
                 }
@@ -2013,7 +1939,8 @@ channel_thread_loop(void *in_val)
                     for (int cid = 1; cid < DRDYNVC_CHANNEL_COUNT; ++cid)
                     {
                         struct chansrv_drdynvc *dvc = &g_drdynvcs[cid];
-                        if (dvc->framed_api)
+                        /* The local socket may already have gone during CREATE. */
+                        if (dvc->open_response == my_api_open_response)
                         {
                             if (dvc->xrdp_api_trans != NULL)
                             {
