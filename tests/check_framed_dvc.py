@@ -68,28 +68,57 @@ def connect(path, process):
         raise
 
 
-def open_channel(stack, api_path, process, server, wire_id, *, version=2):
+def open_channel(stack, api_path, process, server, wire_id, *, priority=1):
     api = stack.enter_context(closing(connect(api_path, process)))
-    api.sendall(struct.pack("=III372s", version, 0, 1, b"FRAME-TEST"))
+    api.sendall(struct.pack("=III372s", 2, 0, priority, b"FRAME-TEST"))
     create = message(server, 12)
     n, = struct.unpack_from("<I", create)
     if create[4:4 + n] != b"FRAME-TEST":
         raise RuntimeError("unexpected-listener")
     flags, local = struct.unpack_from("<II", create, 4+n)
-    if flags != 1:
+    if flags != priority:
         raise RuntimeError("bad-create-flags")
     fields = (local, 0) if wire_id is None else (local, 0, wire_id)
     server.sendall(wire(13, words(*fields)))
-    reply = struct.pack("=I", 0) if version == 1 else struct.pack("=II", 0, wire_id if wire_id is not None else 0xffffffff)
+    reply = struct.pack("=II", 0, wire_id if wire_id is not None else 0xffffffff)
     if exact(api, len(reply)) != reply:
         raise RuntimeError("wire-id-or-create-status")
     return api, local
+
+
+def check_wts_echo(simple, env, server):
+    """Run the existing WTS example unchanged, acting as its ECHO peer."""
+    client = subprocess.Popen([simple, "echo"], env=env)
+    try:
+        create = message(server, 12)
+        if create[:-4] != words(4) + b"ECHO" + words(1):
+            raise RuntimeError("echo-create")
+        cid, = struct.unpack_from("<I", create, len(create) - 4)
+        server.sendall(wire(13, words(cid, 0, 45)))
+        # simple.c writes 8192 bytes in blocks of up to 1700 bytes.
+        data = bytes(range(256)) * 32
+        for offset in range(0, len(data), 1700):
+            block = data[offset:offset + 1700]
+            if len(block) > 1590:
+                if message(server, 16) != words(cid, 1590, len(block)) + block[:1590]:
+                    raise RuntimeError("echo-data-first")
+                server.sendall(wire(17, words(cid, len(block)) + block[:1590]))
+                block = block[1590:]
+            if message(server, 18) != words(cid, len(block)) + block:
+                raise RuntimeError("echo-data")
+            server.sendall(wire(19, words(cid) + block))
+        if message(server, 14) != words(cid) or client.wait(timeout=4) != 0:
+            raise RuntimeError("echo-close")
+        server.sendall(wire(15, words(cid)))
+    finally:
+        end(client)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--isolated-container", required=True, action="store_true")
     parser.add_argument("--chansrv", default="/usr/bin/xrdp-chansrv")
+    parser.add_argument("--simple", help="also run the built xrdp-xrdpapi-simple ECHO client")
     args = parser.parse_args()
     if not Path("/.dockerenv").is_file() or os.getuid() == 0:
         raise SystemExit("Use a non-root identity in a disposable test container.")
@@ -114,6 +143,8 @@ def main():
         ready(api, proc)
         server = stack.enter_context(closing(connect(chansrv, proc)))
         endpoint, local = open_channel(stack, api, proc, server, 33)
+        if args.simple:
+            check_wts_echo(args.simple, env, server)
         other, other_id = open_channel(stack, api, proc, server, 41)
         if other_id == local:
             raise RuntimeError("two-accepted-channels-share-a-local-id")
@@ -128,16 +159,20 @@ def main():
         if exact(other, 4) != words(0):
             raise RuntimeError("other-close")
         other.close()
-        # A legacy server omits the optional wire ID. Version 1 callers
-        # receive only the native status and unframed bytes.
-        legacy, legacy_id = open_channel(stack, api, proc, server, None, version=1)
-        server.sendall(wire(19, words(legacy_id) + b"old"))
-        if exact(legacy, 3) != b"old":
-            raise RuntimeError("legacy-api-data")
-        legacy.close()
-        if message(server, 14) != words(legacy_id):
-            raise RuntimeError("legacy-close-request")
-        server.sendall(wire(15, words(legacy_id)))
+        # Do not silently interpret unframed bytes as length prefixes.
+        with closing(connect(api, proc)) as old:
+            old.sendall(struct.pack("=III372s", 1, 0, 1, b"FRAME-TEST"))
+            if old.recv(1) != b"":
+                raise RuntimeError("unframed-dvc-accepted")
+        # A server without a wire ID is distinct from an old local client.
+        medium, mid = open_channel(stack, api, proc, server, None, priority=2)
+        server.sendall(wire(19, words(mid) + b"two"))
+        if exact(medium, 7) != words(3) + b"two":
+            raise RuntimeError("medium-priority-data")
+        medium.close()
+        if message(server, 14) != words(mid):
+            raise RuntimeError("medium-priority-close")
+        server.sendall(wire(15, words(mid)))
         # One fragmented DVC and a separate complete message, deliberately coalesced on IPC.
         server.sendall(wire(17, words(local, 6) + b"ab") +
                        wire(19, words(local) + b"cdef") +
