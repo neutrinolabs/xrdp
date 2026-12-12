@@ -328,7 +328,10 @@ xrdp_process_main_loop(struct xrdp_process *self)
                 xrdp_process_mt_recv(self);
             }
 
-            libxrdp_udp_check_wait_objs(self->session);
+            if (libxrdp_udp_check_wait_objs(self->session) != 0)
+            {
+                break;
+            }
 
             if (xrdp_wm_check_wait_objs(self->wm) != 0)
             {

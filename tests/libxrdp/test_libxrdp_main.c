@@ -19,6 +19,7 @@ int main (void)
     srunner_add_suite(sr, make_suite_test_xrdp_rdpeudp());
     srunner_add_suite(sr, make_suite_test_xrdp_rdpeudp_conn());
     srunner_add_suite(sr, make_suite_test_xrdp_rdpemt());
+    srunner_add_suite(sr, make_suite_test_xrdp_soft_sync());
 
     srunner_set_tap(sr, "-");
 

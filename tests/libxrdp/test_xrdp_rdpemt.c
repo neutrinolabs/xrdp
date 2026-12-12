@@ -40,8 +40,23 @@ static int data_datagrams; /* From the server */
 static int whole_records; /* Data datagrams holding exactly one record */
 
 /* Plaintext the client received */
-static char plain[4096];
+static char plain[8192];
 static int plain_len;
+
+/* Tunnel Data PDU payloads the server received */
+static char tunnel_in[256];
+static int tunnel_in_len;
+static int tunnel_in_pdus;
+
+static void
+tunnel_data(void *user, const char *data, int len)
+{
+    ck_assert_ptr_eq(user, &tunnel_in);
+    ck_assert_int_le(tunnel_in_len + len, (int)sizeof(tunnel_in));
+    g_memcpy(tunnel_in + tunnel_in_len, data, len);
+    tunnel_in_len += len;
+    ++tunnel_in_pdus;
+}
 
 /*****************************************************************************/
 static void
@@ -67,6 +82,8 @@ setup(void)
     params.tls_ciphers = "";
     params.request_id = REQUEST_ID;
     params.cookie = cookie;
+    params.tunnel_data = tunnel_data;
+    params.user = &tunnel_in;
     emt = xrdp_rdpemt_create(sv[1], &syn, &params);
     ck_assert_ptr_nonnull(emt);
 
@@ -84,6 +101,8 @@ setup(void)
     data_datagrams = 0;
     whole_records = 0;
     plain_len = 0;
+    tunnel_in_len = 0;
+    tunnel_in_pdus = 0;
 }
 
 /*****************************************************************************/
@@ -411,6 +430,72 @@ START_TEST(test_tunnel__pdu_split_across_records)
 }
 END_TEST
 
+START_TEST(test_tunnel__send_data)
+{
+    static char big[3000];
+    int i;
+    int pos;
+
+    connect_tls();
+    send_create_request(REQUEST_ID, cookie);
+    plain_len = 0;
+    data_datagrams = 0;
+    whole_records = 0;
+
+    for (i = 0; i < (int)sizeof(big); ++i)
+    {
+        big[i] = (char)i;
+    }
+    /* Small PDUs are packed, a big one takes several records */
+    ck_assert_int_eq(xrdp_rdpemt_send_data(emt, "abc", 3), 0);
+    ck_assert_int_eq(xrdp_rdpemt_send_data(emt, "de", 2), 0);
+    ck_assert_int_eq(xrdp_rdpemt_send_data(emt, big, sizeof(big)), 0);
+    ck_assert_int_eq(xrdp_rdpemt_send_data(emt, "f", 1), 0);
+    xrdp_rdpemt_flush(emt);
+    run();
+
+    ck_assert_int_eq(plain_len, 4 * RDPTUNNEL_HEADER_SIZE + 6 + sizeof(big));
+    ck_assert_mem_eq(plain, "\x02\x03\x00\x04" "abc" "\x02\x02\x00\x04" "de",
+                     4 + 3 + 4 + 2);
+    pos = 4 + 3 + 4 + 2;
+    ck_assert_mem_eq(plain + pos, "\x02\xb8\x0b\x04", 4); /* 3000 bytes */
+    ck_assert_mem_eq(plain + pos + 4, big, sizeof(big));
+    pos += 4 + sizeof(big);
+    ck_assert_mem_eq(plain + pos, "\x02\x01\x00\x04" "f", 5);
+    /* Each datagram still holds one whole record */
+    ck_assert_int_ge(data_datagrams, 3);
+    ck_assert_int_eq(whole_records, data_datagrams);
+}
+END_TEST
+
+START_TEST(test_tunnel__send_data_needs_open_tunnel)
+{
+    connect_tls();
+    ck_assert_int_ne(xrdp_rdpemt_send_data(emt, "abc", 3), 0);
+}
+END_TEST
+
+START_TEST(test_tunnel__recv_data)
+{
+    /* The second PDU has a 2-byte subheader, which isn't passed on */
+    static const char pdus[] =
+    {
+        RDPTUNNEL_ACTION_DATA, 2, 0, 4, 'h', 'i',
+        RDPTUNNEL_ACTION_DATA, 3, 0, 6, 2, 0x7f, 'y', 'o', 'u'
+    };
+
+    connect_tls();
+    send_create_request(REQUEST_ID, cookie);
+    ck_assert_int_eq(SSL_write(client_ssl, pdus, sizeof(pdus)), sizeof(pdus));
+    client_flush_tls();
+    run();
+    ck_assert_int_eq(xrdp_rdpemt_get_state(emt), RDPEMT_TUNNEL_OPEN);
+    ck_assert_int_eq(tunnel_in_pdus, 2);
+    ck_assert_int_eq(tunnel_in_len, 5);
+    ck_assert_mem_eq(tunnel_in, "hiyou", 5);
+}
+END_TEST
+
 START_TEST(test_tls_garbage_closes)
 {
     static const char junk[] = "this is not a ClientHello";
@@ -445,6 +530,9 @@ make_suite_test_xrdp_rdpemt(void)
     tcase_add_test(tc, test_tunnel_create__wrong_request_id);
     tcase_add_test(tc, test_tunnel__data_before_create_closes);
     tcase_add_test(tc, test_tunnel__pdu_split_across_records);
+    tcase_add_test(tc, test_tunnel__send_data);
+    tcase_add_test(tc, test_tunnel__send_data_needs_open_tunnel);
+    tcase_add_test(tc, test_tunnel__recv_data);
     tcase_add_test(tc, test_tls_garbage_closes);
     suite_add_tcase(s, tc);
 

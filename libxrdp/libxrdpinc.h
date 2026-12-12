@@ -486,6 +486,8 @@ libxrdp_udp_get_wait_objs(struct xrdp_session *session, tbus *objs,
 
 /**
  * Processes datagrams and timers on the UDP side channel, if any
+ *
+ * @return non-zero if the RDP connection can't go on
  */
 int
 libxrdp_udp_check_wait_objs(struct xrdp_session *session);

@@ -10,5 +10,6 @@ Suite *make_suite_test_xrdp_multitransport(void);
 Suite *make_suite_test_xrdp_rdpeudp(void);
 Suite *make_suite_test_xrdp_rdpeudp_conn(void);
 Suite *make_suite_test_xrdp_rdpemt(void);
+Suite *make_suite_test_xrdp_soft_sync(void);
 
 #endif /* TEST_LIBXRDP_H */

@@ -65,7 +65,13 @@ struct xrdp_rdpemt
     char *tunnel_in;
     int tunnel_in_len;
 
-    unsigned int tunnel_data_pdus;
+    /* Tunnel PDUs for TLS, packed up to one record */
+    char *tunnel_out;
+    int tunnel_out_len;
+    int max_fragment;
+
+    void (*tunnel_data)(void *user, const char *data, int len);
+    void *user;
 };
 
 /*****************************************************************************/
@@ -253,10 +259,12 @@ process_tunnel_pdu(struct xrdp_rdpemt *self, const struct rdpemt_header *h,
         case RDPEMT_TUNNEL_OPEN:
             if (h->action == RDPTUNNEL_ACTION_DATA)
             {
-                /* Dynamic virtual channel data comes next */
-                ++self->tunnel_data_pdus;
-                LOG_DEVEL(LOG_LEVEL_DEBUG, "[MS-RDPEMT] Tunnel Data PDU, %d "
-                          "bytes", h->payload_length);
+                /* Subheaders carry network autodetection, which we
+                 * don't use. HeaderLength skips them */
+                if (self->tunnel_data != NULL && h->payload_length > 0)
+                {
+                    self->tunnel_data(self->user, payload, h->payload_length);
+                }
             }
             else
             {
@@ -420,6 +428,8 @@ xrdp_rdpemt_create(int sck, const struct rdpeudp_syn *syn,
     self->state = RDPEMT_TLS_HANDSHAKE;
     self->request_id = params->request_id;
     g_memcpy(self->cookie, params->cookie, MULTITRANSPORT_COOKIE_LEN);
+    self->tunnel_data = params->tunnel_data;
+    self->user = params->user;
     g_sck_get_peer_ip_address(sck, ip, sizeof(ip), &port);
     g_snprintf(self->peer, sizeof(self->peer), "%s:%u", ip, port);
     self->tunnel_in = (char *)g_malloc(MAX_TUNNEL_PDU, 0);
@@ -443,8 +453,11 @@ xrdp_rdpemt_create(int sck, const struct rdpeudp_syn *syn,
     /* Keep each TLS record within one Source Packet */
     max_fragment = (int)rdpeudp_conn_get_max_payload(self->conn) -
                    TLS_RECORD_OVERHEAD;
-    if (ssl_tls_mem_accept(self->tls, params->ssl_protocols,
-                           params->tls_ciphers, max_fragment) != 0)
+    self->max_fragment = max_fragment;
+    self->tunnel_out = (char *)g_malloc(max_fragment, 0);
+    if (self->tunnel_out == NULL ||
+            ssl_tls_mem_accept(self->tls, params->ssl_protocols,
+                               params->tls_ciphers, max_fragment) != 0)
     {
         self->sck = -1;
         xrdp_rdpemt_delete(self, NULL);
@@ -476,6 +489,7 @@ xrdp_rdpemt_delete(struct xrdp_rdpemt *self, const char *reason)
     }
     g_free(self->tls_out);
     g_free(self->tunnel_in);
+    g_free(self->tunnel_out);
     g_free(self);
 }
 
@@ -486,6 +500,7 @@ xrdp_rdpemt_get_wait_objs(struct xrdp_rdpemt *self, tbus *objs, int *count,
 {
     int wait;
 
+    xrdp_rdpemt_flush(self);
     objs[(*count)++] = self->sck;
     wait = rdpeudp_conn_get_timeout(self->conn, g_get_elapsed_ms());
     if (wait >= 0 && (*timeout < 0 || wait < *timeout))
@@ -527,4 +542,67 @@ enum xrdp_rdpemt_state
 xrdp_rdpemt_get_state(const struct xrdp_rdpemt *self)
 {
     return self->state;
+}
+
+/*****************************************************************************/
+/* Passes the packed tunnel PDUs to TLS */
+static void
+write_tunnel_out(struct xrdp_rdpemt *self)
+{
+    if (self->tunnel_out_len > 0)
+    {
+        if (ssl_tls_mem_write(self->tls, self->tunnel_out,
+                              self->tunnel_out_len) != 0)
+        {
+            close_connection(self, "TLS write failed");
+        }
+        self->tunnel_out_len = 0;
+    }
+}
+
+/*****************************************************************************/
+int
+xrdp_rdpemt_send_data(struct xrdp_rdpemt *self, const char *data, int len)
+{
+    int pdu_len = RDPTUNNEL_HEADER_SIZE + len;
+    char *p;
+
+    if (self->state != RDPEMT_TUNNEL_OPEN || len < 0 || len > 0xffff)
+    {
+        return 1;
+    }
+    if (self->tunnel_out_len + pdu_len > self->max_fragment)
+    {
+        write_tunnel_out(self);
+    }
+    if (pdu_len > self->max_fragment)
+    {
+        /* Too big to pack: it gets records of its own */
+        send_tunnel_pdu(self, RDPTUNNEL_ACTION_DATA, data, len);
+    }
+    else
+    {
+        p = self->tunnel_out + self->tunnel_out_len;
+        p[0] = RDPTUNNEL_ACTION_DATA; /* Flags are zero */
+        p[1] = (char)(len & 0xff);
+        p[2] = (char)((len >> 8) & 0xff);
+        p[3] = RDPTUNNEL_HEADER_SIZE;
+        g_memcpy(p + RDPTUNNEL_HEADER_SIZE, data, len);
+        self->tunnel_out_len += pdu_len;
+    }
+    return (self->state == RDPEMT_TUNNEL_OPEN) ? 0 : 1;
+}
+
+/*****************************************************************************/
+void
+xrdp_rdpemt_flush(struct xrdp_rdpemt *self)
+{
+    if (self->state == RDPEMT_TUNNEL_OPEN)
+    {
+        write_tunnel_out(self);
+        if (self->state == RDPEMT_TUNNEL_OPEN)
+        {
+            flush_tls(self);
+        }
+    }
 }

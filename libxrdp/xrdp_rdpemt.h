@@ -49,6 +49,9 @@ struct xrdp_rdpemt_params
     /* From our Initiate Multitransport Request PDU */
     unsigned int request_id;
     const char *cookie; /* MULTITRANSPORT_COOKIE_LEN bytes */
+    /* Receives the HigherLayerData of each Tunnel Data PDU */
+    void (*tunnel_data)(void *user, const char *data, int len);
+    void *user;
 };
 
 /* A parsed RDP_TUNNEL_HEADER */
@@ -96,6 +99,21 @@ xrdp_rdpemt_check_wait_objs(struct xrdp_rdpemt *self);
 
 enum xrdp_rdpemt_state
 xrdp_rdpemt_get_state(const struct xrdp_rdpemt *self);
+
+/**
+ * Queues a Tunnel Data PDU. Small PDUs are packed together into TLS
+ * records, so call xrdp_rdpemt_flush() before waiting for events
+ *
+ * @return 0 for success, non-zero if the tunnel isn't open
+ */
+int
+xrdp_rdpemt_send_data(struct xrdp_rdpemt *self, const char *data, int len);
+
+/**
+ * Sends what xrdp_rdpemt_send_data() has queued
+ */
+void
+xrdp_rdpemt_flush(struct xrdp_rdpemt *self);
 
 /**
  * Parses an RDP_TUNNEL_HEADER at the start of data

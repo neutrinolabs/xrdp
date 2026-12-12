@@ -177,7 +177,7 @@ struct xrdp_drdynvc
     int chan_id;
     int status; /* see XRDP_DRDYNVC_STATUS_* */
     int flags;
-    int pad0;
+    int on_udp; /* Moved to the UDP side channel by soft-sync */
     struct dyn_dechunker *dc; // Use to dechunk fragments
     int (*open_response)(struct xrdp_process *id, int chan_id,
                          int creation_status);
@@ -189,6 +189,22 @@ struct xrdp_drdynvc
 
 struct vc_dechunker; // Forward declaration
 
+/* [MS-RDPEDYC] 3.1.5.3 soft-sync: moving DVCs to the UDP side channel */
+enum xrdp_soft_sync_state
+{
+    SOFT_SYNC_NONE = 0,
+    SOFT_SYNC_REQUESTED, /* We send DVC data on UDP */
+    SOFT_SYNC_DONE /* The client does too, so we read it there */
+};
+
+/* A DVC PDU which arrived on the tunnel before the Soft-Sync Response */
+struct xrdp_tunnel_pdu
+{
+    struct xrdp_tunnel_pdu *next;
+    int len;
+    char data[1]; /* len bytes */
+};
+
 /* channel */
 struct xrdp_channel
 {
@@ -198,6 +214,9 @@ struct xrdp_channel
     int drdynvc_state;
     struct vc_dechunker *drdynvc_dc;
     struct xrdp_drdynvc drdynvcs[DRDYNVC_CHANNEL_COUNT];
+    enum xrdp_soft_sync_state soft_sync_state;
+    struct xrdp_tunnel_pdu *tunnel_pending;
+    struct xrdp_tunnel_pdu *tunnel_pending_tail;
 };
 
 /* rdp */
@@ -410,6 +429,11 @@ xrdp_mcs_out_gcc_data(struct xrdp_sec *self);
 /* xrdp_rdpeudp.c */
 void
 xrdp_rdpeudp_detach(struct xrdp_multitransport *mt, const char *reason);
+int
+xrdp_rdpeudp_tunnel_open(struct xrdp_multitransport *mt);
+int
+xrdp_rdpeudp_send_tunnel_data(struct xrdp_multitransport *mt,
+                              const char *data, int len);
 
 /* xrdp_sec.c */
 
@@ -692,6 +716,14 @@ xrdp_channel_process(struct xrdp_channel *self, struct stream *s,
                      int chanid);
 int
 xrdp_channel_drdynvc_start(struct xrdp_channel *self);
+int
+xrdp_channel_drdynvc_try_soft_sync(struct xrdp_channel *self);
+int
+xrdp_channel_out_soft_sync_request(struct xrdp_channel *self,
+                                   struct stream *s);
+int
+xrdp_channel_process_tunnel_data(struct xrdp_channel *self,
+                                 const char *data, int len);
 int
 xrdp_channel_drdynvc_open(struct xrdp_channel *self, const char *name,
                           int flags, struct xrdp_drdynvc_procs *procs,

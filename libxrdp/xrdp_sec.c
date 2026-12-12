@@ -1399,6 +1399,8 @@ xrdp_sec_process_multitransport_rsp(struct xrdp_sec *self, struct stream *s)
         }
         mt->state = MT_STATE_ACCEPTED;
         LOG(LOG_LEVEL_INFO, "Client reports the UDP side channel is open");
+        /* Move dynamic channels over, if they're ready */
+        return xrdp_channel_drdynvc_try_soft_sync(self->chan_layer);
     }
     else
     {

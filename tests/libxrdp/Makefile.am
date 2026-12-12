@@ -26,7 +26,8 @@ test_libxrdp_SOURCES = \
     test_xrdp_multitransport.c \
     test_xrdp_rdpeudp.c \
     test_xrdp_rdpeudp_conn.c \
-    test_xrdp_rdpemt.c
+    test_xrdp_rdpemt.c \
+    test_xrdp_soft_sync.c
 
 test_libxrdp_CFLAGS = \
     @CHECK_CFLAGS@

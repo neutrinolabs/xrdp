@@ -132,6 +132,42 @@ libxrdp_enable_multitransport(struct xrdp_session *session,
 }
 
 /*****************************************************************************/
+/* A [MS-RDPEDYC] PDU arrived in a Tunnel Data PDU */
+static void
+tunnel_data(void *user, const char *data, int len)
+{
+    struct xrdp_sec *sec = (struct xrdp_sec *)user;
+
+    if (xrdp_channel_process_tunnel_data(sec->chan_layer, data, len) != 0)
+    {
+        LOG(LOG_LEVEL_WARNING, "Error processing dynamic channel data from "
+            "the UDP side channel");
+    }
+}
+
+/*****************************************************************************/
+int
+xrdp_rdpeudp_tunnel_open(struct xrdp_multitransport *mt)
+{
+    return mt->udp != NULL &&
+           xrdp_rdpemt_get_state(mt->udp) == RDPEMT_TUNNEL_OPEN;
+}
+
+/*****************************************************************************/
+int
+xrdp_rdpeudp_send_tunnel_data(struct xrdp_multitransport *mt,
+                              const char *data, int len)
+{
+    if (mt->udp == NULL || xrdp_rdpemt_send_data(mt->udp, data, len) != 0)
+    {
+        LOG(LOG_LEVEL_ERROR, "Can't send dynamic channel data: the UDP side "
+            "channel is closed");
+        return 1;
+    }
+    return 0;
+}
+
+/*****************************************************************************/
 void
 xrdp_rdpeudp_detach(struct xrdp_multitransport *mt, const char *reason)
 {
@@ -199,6 +235,8 @@ libxrdp_udp_attach(struct xrdp_session *session, int sck,
     params.tls_ciphers = ci->tls_ciphers;
     params.request_id = mt->request_id;
     params.cookie = mt->cookie;
+    params.tunnel_data = tunnel_data;
+    params.user = rdp->sec_layer;
     mt->udp = xrdp_rdpemt_create(sck, &syn, &params);
     if (mt->udp == NULL)
     {
@@ -238,6 +276,13 @@ libxrdp_udp_check_wait_objs(struct xrdp_session *session)
         if (xrdp_rdpemt_get_state(mt->udp) == RDPEMT_CLOSED)
         {
             xrdp_rdpeudp_detach(mt, NULL);
+            if (rdp->sec_layer->chan_layer->soft_sync_state != SOFT_SYNC_NONE)
+            {
+                /* Dynamic channels can't move back to TCP */
+                LOG(LOG_LEVEL_ERROR, "The UDP side channel closed after "
+                    "dynamic channels moved to it. Disconnecting");
+                return 1;
+            }
         }
     }
     return 0;
