@@ -346,6 +346,11 @@ read_xrdp_ini_startup_params(struct xrdp_startup_params *startup_params)
                 startup_params->tcp_recv_buffer_bytes = g_atoi(val);
             }
 
+            else if (g_strcasecmp(name, "enable_multitransport") == 0)
+            {
+                startup_params->enable_multitransport = g_text2bool(val);
+            }
+
             else if (g_strcasecmp(name, "use_vsock") == 0)
             {
                 LOG(LOG_LEVEL_WARNING,

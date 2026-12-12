@@ -1663,3 +1663,23 @@ const char
 
 }
 
+
+/*****************************************************************************/
+/* Computes the SHA-256 digest of data into out, which must have room for
+ * SSL_SHA256_DIGEST_LENGTH bytes
+ *
+ * returns error */
+int
+ssl_sha256(const char *data, int len, char *out)
+{
+    unsigned int out_len = 0;
+
+    if (EVP_Digest(data, len, (unsigned char *)out, &out_len,
+                   EVP_sha256(), NULL) != 1 ||
+            out_len != SSL_SHA256_DIGEST_LENGTH)
+    {
+        dump_error_stack("sha256");
+        return 1;
+    }
+    return 0;
+}

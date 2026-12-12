@@ -56,6 +56,10 @@ void
 ssl_sha1_transform(void *sha1_info, const char *data, int len);
 void
 ssl_sha1_complete(void *sha1_info, char *data);
+
+#define SSL_SHA256_DIGEST_LENGTH 32
+int
+ssl_sha256(const char *data, int len, char *out);
 void *
 ssl_md5_info_create(void);
 void

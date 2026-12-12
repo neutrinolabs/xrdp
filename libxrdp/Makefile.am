@@ -55,6 +55,7 @@ libxrdp_la_SOURCES = \
   xrdp_orders_rail.c \
   xrdp_orders_rail.h \
   xrdp_rdp.c \
+  xrdp_rdpeudp.c \
   xrdp_sec.c
 
 libxrdp_la_LIBADD = \

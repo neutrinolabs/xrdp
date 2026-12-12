@@ -118,9 +118,10 @@ max_bpp=32
 new_cursors=true
 ; fastpath - can be 'input', 'output', 'both', 'none'
 use_fastpath=both
-; Offer clients a reliable UDP side channel ([MS-RDPBCGR] multitransport).
-; Needs security_layer=tls or negotiate. Experimental: xrdp does not
-; listen on UDP yet, so clients will try UDP, fail and stay on TCP
+; Offer clients a reliable UDP side channel ([MS-RDPBCGR] multitransport),
+; on the same port number as TCP. Needs security_layer=tls or negotiate,
+; and fork=true. Experimental: the UDP transport itself isn't implemented
+; yet, so clients still stay on TCP
 #enable_multitransport=false
 ; when true, userid/password *must* be passed on cmd line. If the password
 ; is incorrect, the login will fail

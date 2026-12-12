@@ -1325,10 +1325,9 @@ xrdp_sec_send_multitransport_req(struct xrdp_sec *self, int protocol)
         return 1;
     }
 
-    /* The cookie lets the client prove it owns this connection when it
-     * opens the side channel, so it has to be unpredictable */
+    /* The cookie was chosen by the xrdp listener (see
+     * libxrdp_enable_multitransport()) */
     g_random((char *)&mt->request_id, sizeof(mt->request_id));
-    g_random(mt->cookie, sizeof(mt->cookie));
     mt->requested_protocol = protocol;
 
     /* [MS-RDPBCGR] TS_SECURITY_HEADER */

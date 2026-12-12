@@ -39,6 +39,7 @@ static void setup(void)
 
     /* A client and server which both want a reliable UDP side channel */
     rdp_layer->client_info.enable_multitransport = 1;
+    sec_layer->multitransport.udp_available = 1;
     sec_layer->multitransport.client_msgchannel = 1;
     sec_layer->multitransport.client_flags =
         TRANSPORTTYPE_UDPFECR | TRANSPORTTYPE_UDPFECL |
@@ -164,6 +165,13 @@ START_TEST(test_out_gcc_data__disabled_in_config)
 }
 END_TEST
 
+START_TEST(test_out_gcc_data__no_udp_listener)
+{
+    sec_layer->multitransport.udp_available = 0;
+    check_not_offered();
+}
+END_TEST
+
 START_TEST(test_out_gcc_data__standard_rdp_security)
 {
     iso_layer->selectedProtocol = PROTOCOL_RDP;
@@ -256,6 +264,7 @@ make_suite_test_xrdp_multitransport(void)
     tcase_add_test(tc, test_out_gcc_data__multitransport_offered);
     tcase_add_test(tc, test_out_gcc_data__no_softsync_from_client);
     tcase_add_test(tc, test_out_gcc_data__disabled_in_config);
+    tcase_add_test(tc, test_out_gcc_data__no_udp_listener);
     tcase_add_test(tc, test_out_gcc_data__standard_rdp_security);
     tcase_add_test(tc, test_out_gcc_data__client_without_msgchannel);
     tcase_add_test(tc, test_out_gcc_data__client_lossy_only);

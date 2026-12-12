@@ -116,9 +116,13 @@ struct xrdp_multitransport
     unsigned int server_flags;
     /* Set if the client sent TS_UD_CS_MCS_MSGCHANNEL */
     int client_msgchannel;
+    /* Set by libxrdp_enable_multitransport() when the xrdp process can
+     * receive a UDP side channel for this session */
+    int udp_available;
     enum xrdp_multitransport_state state;
     int requested_protocol;
     unsigned int request_id;
+    /* Chosen by the xrdp listener, which routes UDP on its hash */
     char cookie[MULTITRANSPORT_COOKIE_LEN];
 };
 

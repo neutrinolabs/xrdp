@@ -849,6 +849,13 @@ setup_multitransport(struct xrdp_sec *self, int num_channels)
         return;
     }
 
+    if (!mt->udp_available)
+    {
+        LOG(LOG_LEVEL_INFO, "Not offering a UDP side channel: xrdp is not "
+            "listening on UDP for this connection");
+        return;
+    }
+
     if (!mt->client_msgchannel ||
             (mt->client_flags & TRANSPORTTYPE_UDPFECR) == 0)
     {
