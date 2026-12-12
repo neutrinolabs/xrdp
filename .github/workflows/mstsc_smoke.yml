@@ -1,0 +1,67 @@
+name: mstsc smoke test
+on:
+  push:
+    branches-ignore:
+      - "gh-pages"
+    tags-ignore:
+      - "v0.[0-8]**"
+  pull_request:
+    branches-ignore:
+      - "gh-pages"
+  workflow_dispatch:
+
+jobs:
+  mstsc_smoke:
+    # xrdp runs on Linux in WSL on the Windows runner and the Windows
+    # Remote Desktop client (mstsc) connects to it. Separate jobs cannot
+    # reach each other, so both ends share one runner.
+    name: mstsc to xrdp in WSL 2 (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - name: Keep LF line endings for the WSL build
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v6
+      - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: 2
+          additional-packages:
+            autoconf
+            automake
+            libtool
+            make
+            gcc
+            nasm
+            pkg-config
+            git
+            openssl
+            libpam0g-dev
+            libssl-dev
+            libx11-dev
+            libxrandr-dev
+            libxfixes-dev
+            libxkbfile-dev
+            xserver-xorg-core
+            xserver-xorg-dev
+            xterm
+            x11-xserver-utils
+      - name: Build and configure xrdp and xorgxrdp in WSL
+        shell: wsl-bash {0}
+        run: sh scripts/mstsc_smoke/setup_xrdp.sh "$PWD" 3390 "$XORGXRDP_REF"
+        env:
+          # xorgxrdp branch or tag to build against this xrdp
+          XORGXRDP_REF: devel
+          WSLENV: XORGXRDP_REF
+      - name: Log in with mstsc
+        shell: pwsh
+        run: >-
+          scripts/mstsc_smoke/run_mstsc.ps1
+          -Port 3390
+          -OutDir "${{ runner.temp }}\mstsc-smoke"
+      - name: Upload screenshot and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mstsc-smoke
+          path: ${{ runner.temp }}/mstsc-smoke
