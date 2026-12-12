@@ -1,0 +1,109 @@
+/**
+ * xrdp: A Remote Desktop Protocol server.
+ *
+ * [MS-RDPEMT] multitransport connection over [MS-RDPEUDP]
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ * A multitransport connection stacks three layers on a UDP socket:
+ * the [MS-RDPEUDP] reliable transport, TLS (the client is the TLS
+ * client), and the [MS-RDPEMT] tunnel. The client opens the tunnel with
+ * a Tunnel Create Request carrying the request ID and security cookie
+ * of our Initiate Multitransport Request, which authenticates it.
+ */
+
+#if !defined(XRDP_RDPEMT_H)
+#define XRDP_RDPEMT_H
+
+#include "arch.h"
+
+struct rdpeudp_syn;
+struct xrdp_rdpemt;
+
+enum xrdp_rdpemt_state
+{
+    RDPEMT_TLS_HANDSHAKE,
+    RDPEMT_WAIT_CREATE_REQUEST, /* TLS is up, the tunnel isn't */
+    RDPEMT_TUNNEL_OPEN,
+    RDPEMT_CLOSED
+};
+
+struct xrdp_rdpemt_params
+{
+    /* TLS settings, as for the main connection. The strings must stay
+     * valid while the connection exists */
+    const char *key_file;
+    const char *cert_file;
+    long ssl_protocols;
+    const char *tls_ciphers;
+    /* From our Initiate Multitransport Request PDU */
+    unsigned int request_id;
+    const char *cookie; /* MULTITRANSPORT_COOKIE_LEN bytes */
+};
+
+/* A parsed RDP_TUNNEL_HEADER */
+struct rdpemt_header
+{
+    int action;
+    int flags;
+    int payload_length;
+    int header_length;
+};
+
+/**
+ * Accepts a client's [MS-RDPEUDP] connection
+ *
+ * @param sck UDP socket connected to the client. Owned by the
+ *            connection if this succeeds
+ * @param syn The client's SYN
+ * @return The connection, or NULL
+ */
+struct xrdp_rdpemt *
+xrdp_rdpemt_create(int sck, const struct rdpeudp_syn *syn,
+                   const struct xrdp_rdpemt_params *params);
+
+/**
+ * Closes the socket and frees the connection
+ *
+ * @param reason Logged, if the connection wasn't closed already
+ */
+void
+xrdp_rdpemt_delete(struct xrdp_rdpemt *self, const char *reason);
+
+/**
+ * Adds the socket to a wait list, and shortens *timeout to the next
+ * timer
+ */
+void
+xrdp_rdpemt_get_wait_objs(struct xrdp_rdpemt *self, tbus *objs, int *count,
+                          int *timeout);
+
+/**
+ * Processes datagrams and timers
+ */
+void
+xrdp_rdpemt_check_wait_objs(struct xrdp_rdpemt *self);
+
+enum xrdp_rdpemt_state
+xrdp_rdpemt_get_state(const struct xrdp_rdpemt *self);
+
+/**
+ * Parses an RDP_TUNNEL_HEADER at the start of data
+ *
+ * @return the length of the whole PDU, 0 if more data is needed to
+ *         tell, or -1 if the header is invalid
+ */
+int
+xrdp_rdpemt_parse_header(const char *data, int len, struct rdpemt_header *h);
+
+#endif

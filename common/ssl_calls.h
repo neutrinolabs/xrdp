@@ -125,4 +125,37 @@ get_openssl_version(void);
 tintptr
 ssl_get_rwo(const struct ssl_tls *ssl);
 
+/*
+ * TLS over memory buffers, for a transport other than a socket. The
+ * caller moves ciphertext between the transport and the buffers with
+ * ssl_tls_mem_put() and ssl_tls_mem_get(). Nothing blocks. Delete with
+ * ssl_tls_delete().
+ */
+struct ssl_tls *
+ssl_tls_mem_create(const char *key, const char *cert);
+/**
+ * Sets up the server side of a TLS connection
+ *
+ * @param max_fragment If > 0, the largest plaintext we put in a record
+ * @return 0 for success
+ */
+int
+ssl_tls_mem_accept(struct ssl_tls *self, long ssl_protocols,
+                   const char *tls_ciphers, int max_fragment);
+/** Passes ciphertext from the peer to TLS. Returns 0 for success */
+int
+ssl_tls_mem_put(struct ssl_tls *self, const char *data, int length);
+/** Takes ciphertext for the peer. Returns the bytes copied, 0 if none */
+int
+ssl_tls_mem_get(struct ssl_tls *self, char *data, int length);
+/** Advances the handshake: 0 = done, 1 = in progress, -1 = failed */
+int
+ssl_tls_mem_handshake(struct ssl_tls *self);
+/** Reads plaintext: bytes read, 0 if none yet, -1 if closed or failed */
+int
+ssl_tls_mem_read(struct ssl_tls *self, char *data, int length);
+/** Writes plaintext. Returns 0 for success */
+int
+ssl_tls_mem_write(struct ssl_tls *self, const char *data, int length);
+
 #endif

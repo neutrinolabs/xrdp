@@ -72,6 +72,9 @@ rdpeudp_conn_recv(struct rdpeudp_conn *self, const char *data, int len,
 /**
  * Queues data for the client's byte stream
  *
+ * Each call starts a new Source Packet, and data no longer than
+ * rdpeudp_conn_get_max_payload() goes in exactly one.
+ *
  * @return 0 for success, non-zero if the connection is closed or the
  *         queue is full
  */
@@ -106,6 +109,12 @@ rdpeudp_conn_get_version(const struct rdpeudp_conn *self);
  */
 unsigned int
 rdpeudp_conn_get_send_queue_bytes(const struct rdpeudp_conn *self);
+
+/**
+ * Largest payload in one of our Source Packets
+ */
+unsigned int
+rdpeudp_conn_get_max_payload(const struct rdpeudp_conn *self);
 
 /**
  * Closes the connection. No more datagrams are sent or processed

@@ -16,6 +16,7 @@ include_HEADERS = \
   ms-rdpele.h \
   ms-rdperp.h \
   ms-rdpedisp.h \
+  ms-rdpemt.h \
   ms-rdpeudp.h \
   ms-smb2.h \
   xup_client_info.h \

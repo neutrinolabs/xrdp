@@ -95,6 +95,14 @@ struct out_pkt
     char data[RDPUDP_MAX_MTU];
 };
 
+/* Data waiting for room in the windows: one future Source Packet */
+struct queued_pkt
+{
+    struct queued_pkt *next;
+    unsigned int len;
+    char data[1]; /* len bytes */
+};
+
 struct in_pkt
 {
     int present;
@@ -125,10 +133,9 @@ struct rdpeudp_conn
     unsigned int coded_nxt; /* Next Coded sequence number */
     unsigned int aoa_sent; /* Last snResetSeqNum we sent */
     struct out_pkt *ring; /* SEND_RING slots, indexed by seq */
-    char *queue; /* Bytes not yet in a Source Packet start at queue_head */
-    unsigned int queue_head;
-    unsigned int queue_len;
-    unsigned int queue_size;
+    struct queued_pkt *queue_head;
+    struct queued_pkt *queue_tail;
+    unsigned int queue_len; /* Bytes in the queue */
 
     /* Congestion control, in packets */
     unsigned int cwnd;
@@ -523,22 +530,23 @@ send_pending(struct rdpeudp_conn *self, unsigned int now)
 
     /* Flow control (3.1.1.7) and congestion control (3.1.1.8) */
     limit = umin(umin(self->cwnd, self->peer_window), SEND_RING - 1);
-    while (self->queue_len > 0 && in_flight(self) < limit)
+    while (self->queue_head != NULL && in_flight(self) < limit)
     {
         struct out_pkt *p = &self->ring[self->snd_nxt % SEND_RING];
-        unsigned int len = umin(self->queue_len, max_payload(self));
+        struct queued_pkt *q = self->queue_head;
 
         g_memset(p, 0, sizeof(*p) - sizeof(p->data));
         p->in_use = 1;
         p->seq = self->snd_nxt++;
-        p->len = (int)len;
-        g_memcpy(p->data, self->queue + self->queue_head, len);
-        self->queue_head += len;
-        self->queue_len -= len;
-        if (self->queue_len == 0)
+        p->len = (int)q->len;
+        g_memcpy(p->data, q->data, q->len);
+        self->queue_len -= q->len;
+        self->queue_head = q->next;
+        if (self->queue_head == NULL)
         {
-            self->queue_head = 0;
+            self->queue_tail = NULL;
         }
+        g_free(q);
         transmit(self, p, now);
     }
 }
@@ -862,9 +870,14 @@ rdpeudp_conn_delete(struct rdpeudp_conn *self)
 {
     if (self != NULL)
     {
+        while (self->queue_head != NULL)
+        {
+            struct queued_pkt *q = self->queue_head;
+            self->queue_head = q->next;
+            g_free(q);
+        }
         g_free(self->ring);
         g_free(self->recv_buf);
-        g_free(self->queue);
         g_free(self);
     }
 }
@@ -1007,43 +1020,43 @@ int
 rdpeudp_conn_send(struct rdpeudp_conn *self, const char *data, int len,
                   unsigned int now)
 {
-    unsigned int needed;
+    unsigned int max = max_payload(self);
+    unsigned int left;
 
-    if (self->state == RDPEUDP_CLOSED || len < 0)
+    if (self->state == RDPEUDP_CLOSED || len < 0 ||
+            self->queue_len + (unsigned int)len > MAX_SEND_QUEUE)
     {
         return 1;
     }
-    needed = self->queue_len + (unsigned int)len;
-    if (needed > MAX_SEND_QUEUE)
+
+    /* Each call starts a new Source Packet */
+    left = (unsigned int)len;
+    while (left > 0)
     {
-        return 1;
-    }
-    if (self->queue_head + needed > self->queue_size)
-    {
-        if (needed <= self->queue_size)
+        unsigned int chunk = umin(left, max);
+        struct queued_pkt *q;
+
+        q = (struct queued_pkt *)g_malloc(sizeof(*q) + chunk, 0);
+        if (q == NULL)
         {
-            /* Move the queued bytes to the front */
-            g_memmove(self->queue, self->queue + self->queue_head,
-                      self->queue_len);
+            return 1;
+        }
+        q->next = NULL;
+        q->len = chunk;
+        g_memcpy(q->data, data, chunk);
+        if (self->queue_tail == NULL)
+        {
+            self->queue_head = q;
         }
         else
         {
-            unsigned int size = umax(needed,
-                                     umax(self->queue_size * 2, 16384));
-            char *queue = (char *)g_malloc(size, 0);
-            if (queue == NULL)
-            {
-                return 1;
-            }
-            g_memcpy(queue, self->queue + self->queue_head, self->queue_len);
-            g_free(self->queue);
-            self->queue = queue;
-            self->queue_size = size;
+            self->queue_tail->next = q;
         }
-        self->queue_head = 0;
+        self->queue_tail = q;
+        self->queue_len += chunk;
+        data += chunk;
+        left -= chunk;
     }
-    g_memcpy(self->queue + self->queue_head + self->queue_len, data, len);
-    self->queue_len = needed;
     send_pending(self, now);
     return 0;
 }
@@ -1197,4 +1210,11 @@ unsigned int
 rdpeudp_conn_get_send_queue_bytes(const struct rdpeudp_conn *self)
 {
     return self->queue_len;
+}
+
+/*****************************************************************************/
+unsigned int
+rdpeudp_conn_get_max_payload(const struct rdpeudp_conn *self)
+{
+    return max_payload(self);
 }

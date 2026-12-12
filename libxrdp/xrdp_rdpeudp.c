@@ -23,7 +23,7 @@
 #include "libxrdp.h"
 #include "ms-rdpeudp.h"
 #include "string_calls.h"
-#include "xrdp_rdpeudp_conn.h"
+#include "xrdp_rdpemt.h"
 
 /*****************************************************************************/
 int
@@ -132,53 +132,13 @@ libxrdp_enable_multitransport(struct xrdp_session *session,
 }
 
 /*****************************************************************************/
-static void
-udp_send_datagram(void *user, const char *data, int len)
-{
-    struct xrdp_multitransport *mt = (struct xrdp_multitransport *)user;
-
-    /* A datagram the socket can't take is lost, and RDPEUDP recovers */
-    if (g_sck_send(mt->udp_sck, data, len, 0) != len)
-    {
-        LOG_DEVEL(LOG_LEVEL_DEBUG, "Couldn't send a %d byte datagram", len);
-    }
-}
-
-/*****************************************************************************/
-static void
-udp_recv_data(void *user, const char *data, int len)
-{
-    struct xrdp_multitransport *mt = (struct xrdp_multitransport *)user;
-
-    /* The client's TLS handshake. [MS-RDPEMT] will take it from here */
-    if (mt->udp_bytes_received == 0)
-    {
-        LOG(LOG_LEVEL_INFO, "[MS-RDPEUDP] first data from the client: %d "
-            "bytes, starting 0x%2.2x", len, (unsigned char)data[0]);
-    }
-    mt->udp_bytes_received += (unsigned int)len;
-    LOG_DEVEL_HEXDUMP(LOG_LEVEL_TRACE, "[MS-RDPEUDP] data", data, len);
-}
-
-/*****************************************************************************/
-static void
-udp_state_changed(void *user, enum rdpeudp_conn_state state)
-{
-    (void)user;
-    (void)state;
-}
-
-/*****************************************************************************/
 void
 xrdp_rdpeudp_detach(struct xrdp_multitransport *mt, const char *reason)
 {
-    if (mt->udp_conn != NULL)
+    if (mt->udp != NULL)
     {
-        rdpeudp_conn_close(mt->udp_conn, reason);
-        rdpeudp_conn_delete(mt->udp_conn);
-        mt->udp_conn = NULL;
-        g_sck_close(mt->udp_sck);
-        mt->udp_sck = -1;
+        xrdp_rdpemt_delete(mt->udp, reason);
+        mt->udp = NULL;
     }
 }
 
@@ -187,18 +147,14 @@ int
 libxrdp_udp_attach(struct xrdp_session *session, int sck,
                    const char *syn_data, int syn_len)
 {
-    static const struct rdpeudp_conn_callbacks callbacks =
-    {
-        udp_send_datagram, udp_recv_data, udp_state_changed
-    };
     struct xrdp_rdp *rdp = (struct xrdp_rdp *)session->rdp;
     struct xrdp_multitransport *mt = &rdp->sec_layer->multitransport;
+    struct xrdp_client_info *ci = &rdp->client_info;
+    struct xrdp_rdpemt_params params;
     struct rdpeudp_syn syn;
-    struct rdpeudp_conn *conn;
     char peer[MAX_PEER_ADDRSTRLEN];
     char hash[RDPUDP_COOKIE_HASH_SIZE];
     unsigned short port = 0;
-    unsigned int isn;
 
     g_sck_get_peer_ip_address(sck, peer, sizeof(peer), &port);
 
@@ -237,19 +193,20 @@ libxrdp_udp_attach(struct xrdp_session *session, int sck,
     /* A client which retries starts again from a new SYN */
     xrdp_rdpeudp_detach(mt, "the client sent a new SYN");
 
-    g_random((char *)&isn, sizeof(isn));
-    mt->udp_sck = sck;
-    mt->udp_bytes_received = 0;
-    conn = rdpeudp_conn_accept(&syn, isn, g_get_elapsed_ms(), &callbacks, mt);
-    if (conn == NULL)
+    params.key_file = ci->key_file;
+    params.cert_file = ci->certificate;
+    params.ssl_protocols = ci->ssl_protocols;
+    params.tls_ciphers = ci->tls_ciphers;
+    params.request_id = mt->request_id;
+    params.cookie = mt->cookie;
+    mt->udp = xrdp_rdpemt_create(sck, &syn, &params);
+    if (mt->udp == NULL)
     {
         LOG(LOG_LEVEL_WARNING, "Dropping the UDP side channel from %s:%d",
             peer, port);
         g_sck_close(sck);
-        mt->udp_sck = -1;
         return 1;
     }
-    mt->udp_conn = conn;
     return 0;
 }
 
@@ -260,17 +217,10 @@ libxrdp_udp_get_wait_objs(struct xrdp_session *session, tbus *objs,
 {
     struct xrdp_rdp *rdp = (struct xrdp_rdp *)session->rdp;
     struct xrdp_multitransport *mt = &rdp->sec_layer->multitransport;
-    int wait;
 
-    if (mt->udp_conn == NULL)
+    if (mt->udp != NULL)
     {
-        return 0;
-    }
-    objs[(*count)++] = mt->udp_sck;
-    wait = rdpeudp_conn_get_timeout(mt->udp_conn, g_get_elapsed_ms());
-    if (wait >= 0 && (*timeout < 0 || wait < *timeout))
-    {
-        *timeout = wait;
+        xrdp_rdpemt_get_wait_objs(mt->udp, objs, count, timeout);
     }
     return 0;
 }
@@ -281,32 +231,14 @@ libxrdp_udp_check_wait_objs(struct xrdp_session *session)
 {
     struct xrdp_rdp *rdp = (struct xrdp_rdp *)session->rdp;
     struct xrdp_multitransport *mt = &rdp->sec_layer->multitransport;
-    char data[2048];
-    int len;
-    int i;
 
-    if (mt->udp_conn == NULL)
+    if (mt->udp != NULL)
     {
-        return 0;
-    }
-
-    /* Bound the work per call, so TCP isn't starved */
-    for (i = 0; i < 64 && g_sck_can_recv(mt->udp_sck, 0); ++i)
-    {
-        len = g_sck_recv(mt->udp_sck, data, sizeof(data), 0);
-        if (len <= 0)
+        xrdp_rdpemt_check_wait_objs(mt->udp);
+        if (xrdp_rdpemt_get_state(mt->udp) == RDPEMT_CLOSED)
         {
-            /* A connected UDP socket reports ICMP errors, such as port
-             * unreachable. The keepalive timer decides when to give up */
-            break;
+            xrdp_rdpeudp_detach(mt, NULL);
         }
-        rdpeudp_conn_recv(mt->udp_conn, data, len, g_get_elapsed_ms());
-    }
-    rdpeudp_conn_check_timers(mt->udp_conn, g_get_elapsed_ms());
-
-    if (rdpeudp_conn_get_state(mt->udp_conn) == RDPEUDP_CLOSED)
-    {
-        xrdp_rdpeudp_detach(mt, NULL);
     }
     return 0;
 }
