@@ -111,6 +111,29 @@ START_TEST(test_parse_syn__version_3_with_cookie_hash)
 }
 END_TEST
 
+/* A cookie and the cookieHash mstsc (Windows 11 24H2) sent for it */
+START_TEST(test_cookie_hash__matches_mstsc)
+{
+    static const unsigned char cookie[16] =
+    {
+        0x38, 0xa9, 0x24, 0x4e, 0xe2, 0x11, 0x3a, 0x42,
+        0x59, 0xdb, 0xda, 0x7e, 0x37, 0x6f, 0x93, 0xcf
+    };
+    static const unsigned char expected[RDPUDP_COOKIE_HASH_SIZE] =
+    {
+        0x42, 0x71, 0xab, 0xe6, 0xba, 0x25, 0xe9, 0x19,
+        0xb7, 0x45, 0x80, 0x79, 0x59, 0x6d, 0x16, 0x47,
+        0x25, 0x43, 0x26, 0xaa, 0xc6, 0x86, 0x09, 0x95,
+        0x3c, 0x9b, 0x2d, 0xf7, 0xbb, 0x2f, 0xa5, 0x0d
+    };
+    char hash[RDPUDP_COOKIE_HASH_SIZE];
+
+    ck_assert_int_eq(libxrdp_rdpeudp_cookie_hash((const char *)cookie,
+                     hash), 0);
+    ck_assert_int_eq(g_memcmp(hash, expected, sizeof(hash)), 0);
+}
+END_TEST
+
 START_TEST(test_parse_syn__synex_version_not_valid)
 {
     struct rdpeudp_syn syn;
@@ -202,6 +225,7 @@ make_suite_test_xrdp_rdpeudp(void)
     tcase_add_test(tc, test_parse_syn__version_1);
     tcase_add_test(tc, test_parse_syn__version_2_with_correlation_id);
     tcase_add_test(tc, test_parse_syn__version_3_with_cookie_hash);
+    tcase_add_test(tc, test_cookie_hash__matches_mstsc);
     tcase_add_test(tc, test_parse_syn__synex_version_not_valid);
     tcase_add_test(tc, test_parse_syn__cookie_hash_truncated);
     tcase_add_test(tc, test_parse_syn__syn_ack_is_not_a_client_syn);

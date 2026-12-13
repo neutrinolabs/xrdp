@@ -116,7 +116,25 @@ libxrdp_rdpeudp_parse_syn(const char *data, int len,
 int
 libxrdp_rdpeudp_cookie_hash(const char *cookie, char *hash)
 {
-    return ssl_sha256(cookie, MULTITRANSPORT_COOKIE_LEN, hash);
+    char digest[RDPUDP_COOKIE_HASH_SIZE];
+    int index;
+
+    if (ssl_sha256(cookie, MULTITRANSPORT_COOKIE_LEN, digest) != 0)
+    {
+        return 1;
+    }
+    /* [MS-RDPEUDP] 2.2.2.9 sends the hash as 8 32-bit values in network
+     * byte order. Windows takes those values from the digest in little
+     * endian order, so each 4-byte group of the digest is reversed on the
+     * wire */
+    for (index = 0; index < RDPUDP_COOKIE_HASH_SIZE; index += 4)
+    {
+        hash[index] = digest[index + 3];
+        hash[index + 1] = digest[index + 2];
+        hash[index + 2] = digest[index + 1];
+        hash[index + 3] = digest[index];
+    }
+    return 0;
 }
 
 /*****************************************************************************/
@@ -220,8 +238,8 @@ libxrdp_udp_attach(struct xrdp_session *session, int sck,
             "wrong cookieHash. Using protocol version 2", peer, port);
         syn.version = RDPUDP_PROTOCOL_VERSION_2;
     }
-    LOG(LOG_LEVEL_INFO, "UDP side channel from %s:%d: [MS-RDPEUDP] "
-        "version 0x%4.4x, %s, MTU %u/%u, receive window %u",
+    LOG(LOG_LEVEL_INFO, "UDP side channel from %s:%d: the client offers "
+        "[MS-RDPEUDP] version 0x%4.4x, %s, MTU %u/%u, receive window %u",
         peer, port, syn.version,
         (syn.flags & RDPUDP_FLAG_SYNLOSSY) ? "lossy" : "reliable",
         syn.up_stream_mtu, syn.down_stream_mtu, syn.receive_window);

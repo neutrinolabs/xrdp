@@ -443,7 +443,8 @@ libxrdp_rdpeudp_parse_syn(const char *data, int len,
  * Computes the [MS-RDPEUDP] cookieHash for a multitransport cookie
  *
  * @param cookie 16-byte securityCookie ([MS-RDPBCGR] 2.2.15.1)
- * @param[out] hash 32-byte SHA-256 hash
+ * @param[out] hash 32-byte cookieHash as sent in a SYN: the SHA-256 digest
+ *                  with each 4-byte group reversed
  * @return 0 for success
  */
 int
