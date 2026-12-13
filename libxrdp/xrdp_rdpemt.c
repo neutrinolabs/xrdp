@@ -22,7 +22,10 @@
  * we do the same: each TLS record we send goes in its own Source
  * Packet, and records are kept small enough to fit. That works whether
  * a client reads the datagrams as a byte stream or one record at a
- * time. We read what clients send as a byte stream.
+ * time. We read what clients send as a byte stream. We write at most
+ * max_fragment bytes of plaintext at a time, so our records fit even
+ * when the TLS library can't limit their size (LibreSSL). Handshake
+ * records are the library's, and may then span datagrams.
  *
  * Backpressure
  * ------------
@@ -180,7 +183,10 @@ flush_tls(struct xrdp_rdpemt *self)
                 close_connection(self, "out of memory");
                 return;
             }
-            g_memcpy(buf, self->tls_out, self->tls_out_len);
+            if (self->tls_out_len > 0)
+            {
+                g_memcpy(buf, self->tls_out, self->tls_out_len);
+            }
             g_free(self->tls_out);
             self->tls_out = buf;
             self->tls_out_size = size;
@@ -316,18 +322,44 @@ discharge_sources(struct xrdp_rdpemt *self, int all)
 }
 
 /*****************************************************************************/
+/* Writes plaintext to TLS, a record of at most max_fragment bytes at a
+ * time, so each record fits in one Source Packet */
+static int
+tls_write(struct xrdp_rdpemt *self, const char *data, int len)
+{
+    int chunk;
+
+    while (len > 0)
+    {
+        chunk = MIN(len, self->max_fragment);
+        if (ssl_tls_mem_write(self->tls, data, chunk) != 0)
+        {
+            return 1;
+        }
+        data += chunk;
+        len -= chunk;
+    }
+    return 0;
+}
+
+/*****************************************************************************/
+/* Writes a tunnel PDU in records of its own. The packed PDUs in
+ * tunnel_out must have been written first */
 static void
 send_tunnel_pdu(struct xrdp_rdpemt *self, int action, const char *payload,
                 int payload_len)
 {
-    char header[RDPTUNNEL_HEADER_SIZE];
+    char *p = self->tunnel_out;
+    int first = MIN(payload_len, self->max_fragment - RDPTUNNEL_HEADER_SIZE);
 
-    header[0] = (char)action; /* Flags are zero */
-    header[1] = (char)(payload_len & 0xff);
-    header[2] = (char)((payload_len >> 8) & 0xff);
-    header[3] = RDPTUNNEL_HEADER_SIZE;
-    if (ssl_tls_mem_write(self->tls, header, sizeof(header)) != 0 ||
-            ssl_tls_mem_write(self->tls, payload, payload_len) != 0)
+    /* The header shares a record with the start of the payload */
+    p[0] = (char)action; /* Flags are zero */
+    p[1] = (char)(payload_len & 0xff);
+    p[2] = (char)((payload_len >> 8) & 0xff);
+    p[3] = RDPTUNNEL_HEADER_SIZE;
+    g_memcpy(p + RDPTUNNEL_HEADER_SIZE, payload, first);
+    if (tls_write(self, p, RDPTUNNEL_HEADER_SIZE + first) != 0 ||
+            tls_write(self, payload + first, payload_len - first) != 0)
     {
         close_connection(self, "TLS write failed");
     }
@@ -698,8 +730,7 @@ write_tunnel_out(struct xrdp_rdpemt *self)
 {
     if (self->tunnel_out_len > 0)
     {
-        if (ssl_tls_mem_write(self->tls, self->tunnel_out,
-                              self->tunnel_out_len) != 0)
+        if (tls_write(self, self->tunnel_out, self->tunnel_out_len) != 0)
         {
             close_connection(self, "TLS write failed");
         }

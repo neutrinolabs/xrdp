@@ -677,7 +677,7 @@ END_TEST
 
 START_TEST(test_send__fast_retransmit)
 {
-    char buf[5000];
+    char buf[1100 * 5];
     unsigned char v[3];
     int before;
 

@@ -66,11 +66,20 @@ static void
 setup(void)
 {
     int sv[2];
+    int i;
+    int bufsize = 512 * 1024;
     struct rdpeudp_syn syn = {0};
     struct xrdp_rdpemt_params params = {0};
 
     ck_assert_int_eq(socketpair(AF_UNIX, SOCK_DGRAM, 0, sv), 0);
     client_sck = sv[0];
+    /* Room for a full send window, so nothing is dropped. FreeBSD's
+     * default for datagram sockets is far smaller */
+    for (i = 0; i < 2; ++i)
+    {
+        setsockopt(sv[i], SOL_SOCKET, SO_SNDBUF, &bufsize, sizeof(bufsize));
+        setsockopt(sv[i], SOL_SOCKET, SO_RCVBUF, &bufsize, sizeof(bufsize));
+    }
 
     syn.flags = RDPUDP_FLAG_SYN | RDPUDP_FLAG_SYNEX;
     syn.receive_window = 64;
@@ -382,9 +391,13 @@ END_TEST
 START_TEST(test_tls_handshake)
 {
     connect_tls();
-    /* Each TLS record from the server is in its own datagram */
+    /* Each TLS record from the server is in its own datagram. LibreSSL
+     * can't limit the size of handshake records, so those may span
+     * datagrams there */
     ck_assert_int_gt(data_datagrams, 0);
+#if !defined(LIBRESSL_VERSION_NUMBER)
     ck_assert_int_eq(whole_records, data_datagrams);
+#endif
 }
 END_TEST
 
