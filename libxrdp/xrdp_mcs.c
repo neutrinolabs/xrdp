@@ -801,9 +801,20 @@ xrdp_mcs_out_domain_params(struct xrdp_mcs *self, struct stream *s,
 static void
 out_server_core_data(struct xrdp_sec *self, struct stream *s)
 {
-    unsigned int version = 0x00080004;
+    unsigned int version = RDP_VERSION_5_PLUS;
     unsigned int client_requested_protocols = 0;
     unsigned int early_capability_flags = RNS_UD_SC_SKIP_CHANNELJOIN_SUPPORTED;
+
+    /* Windows clients only offer [MS-RDPEUDP] version 3 to servers of
+     * RDP 10.6 or later. Only a version 3 SYN carries the cookieHash, which
+     * lets the listener match a UDP side channel to its connection without
+     * relying on the client's IP address. Nothing else in the connection
+     * was seen to change with the version, so keep the old one when no
+     * side channel is offered */
+    if (self->multitransport.server_flags != 0)
+    {
+        version = RDP_VERSION_10_6;
+    }
 
     if (self->mcs_layer->iso_layer->rdpNegData)
     {
