@@ -17,20 +17,35 @@
  *
  * Notes on the parts of [MS-RDPEUDP] which are open to interpretation
  * -------------------------------------------------------------------
- * - ACK vectors. A receiver encodes the state of the Source Packets with
- *   sequence numbers greater than the sender's last snResetSeqNum, up to
- *   and including snSourceAck (2.2.2.6). We send exactly that range. When
- *   decoding the client's vector, we anchor it at its end (snSourceAck),
- *   which is unambiguous even if our latest snResetSeqNum has not reached
- *   the client yet. Packets below the start of the vector were either
- *   received, or are at or below a reset point we already had acked.
+ * - ACK vectors. 2.2.2.6 says a vector covers the Source Packets after
+ *   the sender's last snResetSeqNum, but not in which order, and 2.2.2.7.1
+ *   doesn't say how a run length maps to a count. mstsc, with packets lost
+ *   and reordered, lists the packets from snSourceAck downwards, newest
+ *   first, and an element with run length n stands for n + 1 packets. Its
+ *   snSourceAck is the packet it received last, which isn't always the
+ *   highest (3.1.5.1.2 says the highest). We decode vectors that way, and
+ *   only treat the packets they mark received as acknowledged. We encode
+ *   ours the same way, from the highest packet we've received.
  * - First Source sequence number. 3.1.5.1.4 says it is the Initial
  *   Sequence Number plus one, other sections say it equals the ISN. We
  *   send ISN + 1, and accept either from the client.
+ * - Flow control. 3.1.1.7 lets the sender run uReceiveWindowSize packets
+ *   past CumAcked. mstsc's SYN says 64 (its receive buffer, 3.1.5.1.1),
+ *   but its ACKs say 1024 less the packets it holds that the layer above
+ *   hasn't read yet. Running to that window stalls mstsc for good: given
+ *   a burst at LAN speed, the layer above its stream stops reading while
+ *   hundreds of acked packets wait unread, and with no more data from us
+ *   (GFX waits for frame acks) nothing restarts it. So we also keep the
+ *   packets in flight plus those the client hasn't read (the drop from
+ *   the largest window it has shown) within the buffer its SYN gave.
+ *   mstsc sends no ACK when it reads, so when that closes the window with
+ *   nothing in flight we probe with one packet, as TCP does.
  * - Retransmits and congestion control are implementation-defined
  *   (3.1.1.5, 3.1.1.8). We use NewReno-style congestion control in
  *   packets, fast retransmit after three later packets are acked
- *   (3.1.1.4.1), and the retransmit timer of 3.1.6.1 with doubling.
+ *   (3.1.1.4.1), and the retransmit timer of 3.1.6.1 with doubling. GFX
+ *   sends short bursts, which rarely have three packets after a loss, so
+ *   we also use RACK and tail loss probes (RFC 8985).
  */
 
 #if defined(HAVE_CONFIG_H)
@@ -79,6 +94,7 @@
 #define IDLE_TIMEOUT_MS 65000 /* 3.1.1.9 */
 #define ACK_EVERY 2 /* <4>: an ACK for every two Source Packets */
 #define LOSS_THRESHOLD 3 /* 3.1.1.4.1 */
+#define PROBE_MIN_MS 20 /* Window probes, doubling up to KEEPALIVE_MS */
 #define INITIAL_CWND 10
 #define MIN_CWND 2
 
@@ -89,6 +105,7 @@ struct out_pkt
     int needs_retransmit;
     int fast_retransmitted; /* Only fast retransmit once per packet */
     int transmissions;
+    int timeouts; /* Retransmit timer expiries, which back off */
     unsigned int seq;
     unsigned int sent_ms; /* Last transmission */
     int len;
@@ -119,6 +136,8 @@ struct rdpeudp_conn
     unsigned int mtu_up; /* Largest datagram from the client */
     unsigned int mtu_down; /* Largest datagram to the client */
     unsigned int peer_window; /* Client's receive window, in datagrams */
+    unsigned int peer_buffer; /* Client's receive buffer, from its SYN */
+    unsigned int peer_window_max; /* Largest window the client's ACKs show */
 
     /* Handshake */
     unsigned int client_isn;
@@ -150,6 +169,9 @@ struct rdpeudp_conn
     /* Round trip time */
     int have_rtt;
     unsigned int srtt_ms;
+    unsigned int min_rtt_ms;
+    unsigned int reo_wnd_mult; /* RACK reordering window, in min_rtt / 4 */
+    unsigned int reo_wnd_persist; /* Recoveries before it shrinks again */
 
     /* Receiving */
     int recv_base_known;
@@ -161,6 +183,14 @@ struct rdpeudp_conn
     int unacked_recv; /* Source Packets received since our last ACK */
     int delayed_ack_armed;
     unsigned int delayed_ack_due_ms;
+    int rack_valid; /* RACK (RFC 8985): latest send of a packet acked */
+    unsigned int rack_xmit_ms;
+    unsigned int rack_seq; /* Which packet, for those sent the same ms */
+    int tlp_sent; /* A tail loss probe is out, and nothing acked since */
+    unsigned int progress_ms; /* Last new data sent or packet acked */
+    int probe_armed; /* The client's window is closed: probe it */
+    unsigned int probe_due_ms;
+    unsigned int probe_interval_ms;
     int send_cn; /* Loss detected, waiting for the client's CWR */
 
     /* Activity */
@@ -223,15 +253,16 @@ delayed_ack_ms(const struct rdpeudp_conn *self)
 }
 
 /*****************************************************************************/
-/* Retransmit time-out for a packet sent n times (3.1.6.1) */
+/* Retransmit time-out for a packet whose timer has expired n times
+ * (3.1.6.1) */
 static unsigned int
-rto_ms(const struct rdpeudp_conn *self, int transmissions)
+rto_ms(const struct rdpeudp_conn *self, int timeouts)
 {
     unsigned int rto;
 
     rto = self->have_rtt ? umax(min_rto_ms(self), 2 * self->srtt_ms) :
           INITIAL_RTO_MS;
-    while (--transmissions > 0 && rto < MAX_RTO_MS)
+    while (timeouts-- > 0 && rto < MAX_RTO_MS)
     {
         rto *= 2;
     }
@@ -245,11 +276,13 @@ add_rtt_sample(struct rdpeudp_conn *self, unsigned int sample_ms)
     if (!self->have_rtt)
     {
         self->srtt_ms = sample_ms;
+        self->min_rtt_ms = sample_ms;
         self->have_rtt = 1;
     }
     else
     {
         self->srtt_ms = (7 * self->srtt_ms + sample_ms) / 8;
+        self->min_rtt_ms = umin(self->min_rtt_ms, sample_ms);
     }
 }
 
@@ -367,43 +400,35 @@ recv_slot_present(const struct rdpeudp_conn *self, unsigned int seq)
 }
 
 /*****************************************************************************/
-/* Writes our RDPUDP_ACK_VECTOR_HEADER (2.2.2.7) */
+/* Writes our RDPUDP_ACK_VECTOR_HEADER (2.2.2.7): from snSourceAck down to
+ * the client's reset point, as far as the elements allow. See the notes
+ * at the top */
 static void
 out_ack_vector(struct rdpeudp_conn *self, struct stream *s)
 {
     unsigned char elements[MAX_ACK_VECTOR_ELEMENTS];
     unsigned int count = 0;
     unsigned int seq;
-    unsigned int start;
+    unsigned int low;
     unsigned int i;
 
-    /* Cover the sequence numbers greater than the client's reset point,
-     * up to snSourceAck (2.2.2.6) */
-    start = self->recv_reset + 1;
-    if (seq_diff(self->recv_base, start) > MAX_RUN_LENGTH)
-    {
-        /* Too far back for one element. Everything before recv_base has
-         * arrived, so starting later loses nothing */
-        start = self->recv_base - MAX_RUN_LENGTH;
-    }
-
-    seq = start;
-    while (seq_diff(self->recv_highest, seq) >= 0 &&
-            count < MAX_ACK_VECTOR_ELEMENTS)
+    low = self->recv_reset + 1;
+    seq = self->recv_highest;
+    while (seq_diff(seq, low) >= 0 && count < MAX_ACK_VECTOR_ELEMENTS)
     {
         int present = recv_slot_present(self, seq);
         unsigned int run = 1;
 
-        while (run < MAX_RUN_LENGTH &&
-                seq_diff(self->recv_highest, seq + run) >= 0 &&
-                recv_slot_present(self, seq + run) == present)
+        while (run <= MAX_RUN_LENGTH &&
+                seq_diff(seq - run, low) >= 0 &&
+                recv_slot_present(self, seq - run) == present)
         {
             ++run;
         }
         elements[count++] = (unsigned char)
                             (((present ? DATAGRAM_RECEIVED :
-                               DATAGRAM_NOT_YET_RECEIVED) << 6) | run);
-        seq += run;
+                               DATAGRAM_NOT_YET_RECEIVED) << 6) | (run - 1));
+        seq -= run;
     }
 
     out_uint16_be(s, count); /* uAckVectorSize */
@@ -507,6 +532,45 @@ transmit(struct rdpeudp_conn *self, struct out_pkt *p, unsigned int now)
 }
 
 /*****************************************************************************/
+/* Source Packets the client's receive buffer can take on top of those in
+ * flight. See the notes on flow control at the top */
+static unsigned int
+peer_room(const struct rdpeudp_conn *self)
+{
+    unsigned int unread = 0;
+
+    if (self->peer_window_max > self->peer_window)
+    {
+        unread = self->peer_window_max - self->peer_window;
+    }
+    return self->peer_buffer > unread ? self->peer_buffer - unread : 0;
+}
+
+/*****************************************************************************/
+/* Sends the first queued Source Packet */
+static void
+send_queued(struct rdpeudp_conn *self, unsigned int now)
+{
+    struct out_pkt *p = &self->ring[self->snd_nxt % SEND_RING];
+    struct queued_pkt *q = self->queue_head;
+
+    g_memset(p, 0, sizeof(*p) - sizeof(p->data));
+    p->in_use = 1;
+    p->seq = self->snd_nxt++;
+    p->len = (int)q->len;
+    g_memcpy(p->data, q->data, q->len);
+    self->queue_len -= q->len;
+    self->queue_head = q->next;
+    if (self->queue_head == NULL)
+    {
+        self->queue_tail = NULL;
+    }
+    g_free(q);
+    transmit(self, p, now);
+    self->progress_ms = now;
+}
+
+/*****************************************************************************/
 /* Sends what the windows allow: lost packets first, then new data */
 static void
 send_pending(struct rdpeudp_conn *self, unsigned int now)
@@ -530,24 +594,28 @@ send_pending(struct rdpeudp_conn *self, unsigned int now)
 
     /* Flow control (3.1.1.7) and congestion control (3.1.1.8) */
     limit = umin(umin(self->cwnd, self->peer_window), SEND_RING - 1);
+    limit = umin(limit, peer_room(self));
     while (self->queue_head != NULL && in_flight(self) < limit)
     {
-        struct out_pkt *p = &self->ring[self->snd_nxt % SEND_RING];
-        struct queued_pkt *q = self->queue_head;
+        send_queued(self, now);
+        self->probe_interval_ms = PROBE_MIN_MS; /* The window is open */
+    }
 
-        g_memset(p, 0, sizeof(*p) - sizeof(p->data));
-        p->in_use = 1;
-        p->seq = self->snd_nxt++;
-        p->len = (int)q->len;
-        g_memcpy(p->data, q->data, q->len);
-        self->queue_len -= q->len;
-        self->queue_head = q->next;
-        if (self->queue_head == NULL)
+    /* With nothing in flight, no ACK will tell us when the window opens:
+     * mstsc doesn't send one when it reads. So probe it, like TCP */
+    if (self->queue_head != NULL && in_flight(self) == 0)
+    {
+        if (!self->probe_armed)
         {
-            self->queue_tail = NULL;
+            self->probe_armed = 1;
+            self->probe_interval_ms = umax(self->probe_interval_ms,
+                                           PROBE_MIN_MS);
+            self->probe_due_ms = now + self->probe_interval_ms;
         }
-        g_free(q);
-        transmit(self, p, now);
+    }
+    else
+    {
+        self->probe_armed = 0;
     }
 }
 
@@ -568,12 +636,39 @@ loss_event(struct rdpeudp_conn *self)
 }
 
 /*****************************************************************************/
+/* Whether p was last sent after the packet seq, sent at sent_ms */
+static int
+sent_after(const struct out_pkt *p, unsigned int sent_ms, unsigned int seq)
+{
+    int d = seq_diff(p->sent_ms, sent_ms);
+
+    return d > 0 || (d == 0 && seq_diff(p->seq, seq) > 0);
+}
+
+/*****************************************************************************/
 static void
 on_packet_acked(struct rdpeudp_conn *self, struct out_pkt *p,
                 int ack_delayed, unsigned int now)
 {
     p->acked = 1;
     p->needs_retransmit = 0;
+    if (p->transmissions > 1 && seq_diff(now, p->sent_ms) <
+            (int)self->min_rtt_ms)
+    {
+        /* Too soon to be for the retransmission: it was reordered, not
+         * lost. Widen the reordering window (RFC 8985 6.2) */
+        self->reo_wnd_mult = umin(self->reo_wnd_mult + 1, 4);
+        self->reo_wnd_persist = 16;
+    }
+    else if (!self->rack_valid || sent_after(p, self->rack_xmit_ms,
+                                              self->rack_seq))
+    {
+        self->rack_xmit_ms = p->sent_ms;
+        self->rack_seq = p->seq;
+        self->rack_valid = 1;
+    }
+    self->tlp_sent = 0;
+    self->progress_ms = now;
 
     /* Karn's algorithm: only time packets sent once */
     if (p->transmissions == 1 && !ack_delayed)
@@ -594,6 +689,113 @@ on_packet_acked(struct rdpeudp_conn *self, struct out_pkt *p,
         ++self->cwnd; /* Congestion avoidance */
         self->cwnd_acc = 0;
     }
+}
+
+/*****************************************************************************/
+/* A round trip plus RACK's reordering window (RFC 8985 6.2) */
+static unsigned int
+reo_wnd_ms(const struct rdpeudp_conn *self)
+{
+    unsigned int reo;
+
+    reo = umax(self->reo_wnd_mult, 1) * self->min_rtt_ms / 4;
+    return self->srtt_ms + umax(umin(reo, self->srtt_ms), 1);
+}
+
+/*****************************************************************************/
+/* Marks lost packets for retransmit. A packet is lost if three later
+ * packets are acked (3.1.1.4.1), or, as in RACK (RFC 8985), if a packet
+ * sent after it is acked and a round trip plus a reordering window has
+ * passed since it was sent. RACK finds losses in short bursts too */
+static void
+detect_losses(struct rdpeudp_conn *self, unsigned int now)
+{
+    unsigned int seq;
+    unsigned int acked_above = 0;
+
+    for (seq = self->snd_nxt - 1; seq_diff(seq, self->snd_una) > 0; --seq)
+    {
+        struct out_pkt *p = &self->ring[seq % SEND_RING];
+        if (!p->in_use || p->needs_retransmit)
+        {
+            continue;
+        }
+        if (p->acked)
+        {
+            ++acked_above;
+        }
+        else if (acked_above >= LOSS_THRESHOLD && !p->fast_retransmitted)
+        {
+            p->fast_retransmitted = 1;
+            p->needs_retransmit = 1;
+            loss_event(self);
+        }
+        else if (self->have_rtt && self->rack_valid &&
+                 !sent_after(p, self->rack_xmit_ms, self->rack_seq) &&
+                 p->seq != self->rack_seq &&
+                 seq_diff(now, p->sent_ms + reo_wnd_ms(self)) >= 0)
+        {
+            p->needs_retransmit = 1;
+            loss_event(self);
+        }
+    }
+}
+
+/*****************************************************************************/
+/* When RACK will next declare a packet lost, if it is waiting to */
+static int
+next_rack_timer(const struct rdpeudp_conn *self, unsigned int *due)
+{
+    unsigned int seq;
+    int have = 0;
+
+    if (!self->have_rtt || !self->rack_valid)
+    {
+        return 0;
+    }
+    for (seq = self->snd_una + 1; seq_diff(self->snd_nxt, seq) > 0; ++seq)
+    {
+        const struct out_pkt *p = &self->ring[seq % SEND_RING];
+        if (p->in_use && !p->acked && !p->needs_retransmit &&
+                !sent_after(p, self->rack_xmit_ms, self->rack_seq) &&
+                p->seq != self->rack_seq)
+        {
+            unsigned int t = p->sent_ms + reo_wnd_ms(self);
+            if (!have || seq_diff(t, *due) < 0)
+            {
+                *due = t;
+                have = 1;
+            }
+        }
+    }
+    return have;
+}
+
+/*****************************************************************************/
+/* When to send a tail loss probe (RFC 8985 7.2): a burst's last packets
+ * may be lost with nothing after them to show it, so after two round
+ * trips with no progress, resend the last one and let its ACK show what's
+ * missing. Sooner than the retransmit timer's minimum of 300 ms */
+static int
+next_tlp_timer(const struct rdpeudp_conn *self, unsigned int *due)
+{
+    unsigned int pto;
+
+    if (!self->have_rtt || self->tlp_sent || in_flight(self) == 0)
+    {
+        return 0;
+    }
+    pto = umax(2 * self->srtt_ms, 10);
+    if (in_flight(self) == 1)
+    {
+        pto += delayed_ack_ms(self); /* The client may delay its ACK */
+    }
+    if (pto >= min_rto_ms(self))
+    {
+        return 0; /* The retransmit timer will do */
+    }
+    *due = self->progress_ms + pto;
+    return 1;
 }
 
 /*****************************************************************************/
@@ -620,10 +822,8 @@ process_ack(struct rdpeudp_conn *self, unsigned int source_ack,
 {
     int ack_delayed = (flags & RDPUDP_FLAG_ACKDELAYED) != 0;
     unsigned int total = 0;
-    unsigned int start;
     unsigned int seq;
     unsigned int i;
-    unsigned int acked_above;
 
     /* Ignore acknowledgments outside what we've sent (5.1.1) */
     if (seq_diff(source_ack, self->snd_una) < 0 ||
@@ -634,25 +834,20 @@ process_ack(struct rdpeudp_conn *self, unsigned int source_ack,
 
     for (i = 0; i < vector_size; ++i)
     {
-        total += vector[i] & MAX_RUN_LENGTH;
+        total += (vector[i] & MAX_RUN_LENGTH) + 1;
     }
     if (total > SEND_RING * 2)
     {
         return; /* Implausible */
     }
 
-    /* The vector ends at snSourceAck. Everything before it has arrived */
-    start = source_ack - total + 1;
-    for (seq = self->snd_una + 1; seq_diff(start, seq) > 0; ++seq)
-    {
-        ack_seq(self, seq, ack_delayed, now);
-    }
-    seq = start;
+    /* Newest first, from snSourceAck down. See the notes at the top */
+    seq = source_ack;
     for (i = 0; i < vector_size; ++i)
     {
-        unsigned int run = vector[i] & MAX_RUN_LENGTH;
+        unsigned int run = (vector[i] & MAX_RUN_LENGTH) + 1;
         int state = vector[i] >> 6;
-        for (; run > 0; --run, ++seq)
+        for (; run > 0; --run, --seq)
         {
             if (state == DATAGRAM_RECEIVED)
             {
@@ -675,28 +870,13 @@ process_ack(struct rdpeudp_conn *self, unsigned int source_ack,
     if (self->in_recovery && seq_diff(self->snd_una, self->recovery_seq) >= 0)
     {
         self->in_recovery = 0;
+        if (self->reo_wnd_persist > 0 && --self->reo_wnd_persist == 0)
+        {
+            self->reo_wnd_mult = 1;
+        }
     }
 
-    /* A packet with three later packets acked is lost (3.1.1.4.1) */
-    acked_above = 0;
-    for (seq = self->snd_nxt - 1; seq_diff(seq, self->snd_una) > 0; --seq)
-    {
-        struct out_pkt *p = &self->ring[seq % SEND_RING];
-        if (!p->in_use)
-        {
-            continue;
-        }
-        if (p->acked)
-        {
-            ++acked_above;
-        }
-        else if (acked_above >= LOSS_THRESHOLD && !p->fast_retransmitted)
-        {
-            p->fast_retransmitted = 1;
-            p->needs_retransmit = 1;
-            loss_event(self);
-        }
-    }
+    detect_losses(self, now);
 
     /* Congestion Notification. Ignore it until the client has seen our
      * CWR (3.1.1.8) */
@@ -844,6 +1024,7 @@ rdpeudp_conn_accept(const struct rdpeudp_syn *syn, unsigned int isn,
     self->mtu_up = clamp_mtu(syn->up_stream_mtu);
     self->mtu_down = clamp_mtu(syn->down_stream_mtu);
     self->peer_window = umax(syn->receive_window, 1);
+    self->peer_buffer = self->peer_window;
 
     self->client_isn = syn->initial_sequence_number;
     self->recv_base = self->client_isn + 1;
@@ -964,6 +1145,7 @@ rdpeudp_conn_recv(struct rdpeudp_conn *self, const char *data, int len,
 
     self->last_recv_ms = now;
     self->peer_window = umax(window, 1);
+    self->peer_window_max = umax(self->peer_window_max, self->peer_window);
 
     if (self->state == RDPEUDP_SYN_RECEIVED)
     {
@@ -1068,6 +1250,7 @@ next_timer(const struct rdpeudp_conn *self, unsigned int *due)
 {
     int have = 0;
     unsigned int seq;
+    unsigned int t;
 
 #define CONSIDER(t) do { \
         unsigned int t_ = (t); \
@@ -1087,13 +1270,25 @@ next_timer(const struct rdpeudp_conn *self, unsigned int *due)
             {
                 CONSIDER(self->delayed_ack_due_ms);
             }
+            if (self->probe_armed)
+            {
+                CONSIDER(self->probe_due_ms);
+            }
+            if (next_rack_timer(self, &t))
+            {
+                CONSIDER(t);
+            }
+            if (next_tlp_timer(self, &t))
+            {
+                CONSIDER(t);
+            }
             for (seq = self->snd_una + 1; seq_diff(self->snd_nxt, seq) > 0;
                     ++seq)
             {
                 const struct out_pkt *p = &self->ring[seq % SEND_RING];
                 if (p->in_use && !p->acked && p->transmissions > 0)
                 {
-                    CONSIDER(p->sent_ms + rto_ms(self, p->transmissions));
+                    CONSIDER(p->sent_ms + rto_ms(self, p->timeouts));
                 }
             }
             break;
@@ -1125,6 +1320,7 @@ void
 rdpeudp_conn_check_timers(struct rdpeudp_conn *self, unsigned int now)
 {
     unsigned int seq;
+    unsigned int due;
     int retransmitted = 0;
 
     if (self->state == RDPEUDP_SYN_RECEIVED)
@@ -1158,11 +1354,11 @@ rdpeudp_conn_check_timers(struct rdpeudp_conn *self, unsigned int now)
     {
         struct out_pkt *p = &self->ring[seq % SEND_RING];
         if (!p->in_use || p->acked || p->transmissions == 0 ||
-                seq_diff(now, p->sent_ms + rto_ms(self, p->transmissions)) < 0)
+                seq_diff(now, p->sent_ms + rto_ms(self, p->timeouts)) < 0)
         {
             continue;
         }
-        if (p->transmissions > MAX_RETRANSMITS)
+        if (p->timeouts >= MAX_RETRANSMITS)
         {
             rdpeudp_conn_close(self, "retransmit limit reached");
             return;
@@ -1176,7 +1372,42 @@ rdpeudp_conn_check_timers(struct rdpeudp_conn *self, unsigned int now)
             self->pending_cwr = 1; /* 3.1.1.8 */
             retransmitted = 1;
         }
+        ++p->timeouts;
         transmit(self, p, now);
+    }
+
+    /* RACK's reordering window may have passed */
+    if (next_rack_timer(self, &due) && seq_diff(now, due) >= 0)
+    {
+        detect_losses(self, now);
+    }
+
+    /* Tail loss probe */
+    if (next_tlp_timer(self, &due) && seq_diff(now, due) >= 0)
+    {
+        for (seq = self->snd_nxt - 1; seq_diff(seq, self->snd_una) > 0; --seq)
+        {
+            struct out_pkt *p = &self->ring[seq % SEND_RING];
+            if (p->in_use && !p->acked)
+            {
+                transmit(self, p, now);
+                break;
+            }
+        }
+        self->tlp_sent = 1;
+    }
+    send_pending(self, now); /* What RACK found lost */
+
+    if (self->probe_armed && seq_diff(now, self->probe_due_ms) >= 0)
+    {
+        /* One Source Packet past the window. Its ACK shows the window */
+        if (self->queue_head != NULL && in_flight(self) == 0)
+        {
+            send_queued(self, now);
+        }
+        self->probe_armed = 0;
+        self->probe_interval_ms = umin(self->probe_interval_ms * 2,
+                                       KEEPALIVE_MS);
     }
 
     if (self->delayed_ack_armed &&
@@ -1218,3 +1449,4 @@ rdpeudp_conn_get_max_payload(const struct rdpeudp_conn *self)
 {
     return max_payload(self);
 }
+

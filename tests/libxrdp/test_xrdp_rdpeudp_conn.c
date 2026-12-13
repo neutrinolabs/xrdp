@@ -218,11 +218,39 @@ establish(unsigned int version)
 }
 
 /*****************************************************************************/
-/* An ACK vector element */
+/* An ACK vector element for count packets. Vectors list packets newest
+ * first, and a run length of n means n + 1 packets, as mstsc sends them */
 static unsigned char
-elem(int received, unsigned int run)
+elem(int received, unsigned int count)
 {
-    return (unsigned char)(((received ? 0 : 3) << 6) | run);
+    return (unsigned char)(((received ? 0 : 3) << 6) | (count - 1));
+}
+
+/*****************************************************************************/
+/* Acknowledges our Source Packets from last down to SERVER_ISN + 1 */
+static void
+client_ack_all_window(unsigned int last, unsigned int window,
+                      unsigned int now)
+{
+    unsigned char v[64];
+    unsigned int n = 0;
+    unsigned int left = last - SERVER_ISN;
+
+    while (left > 0)
+    {
+        unsigned int count = (left > 64) ? 64 : left;
+        ck_assert_uint_lt(n, sizeof(v));
+        v[n++] = elem(1, count);
+        left -= count;
+    }
+    client_send(0, last, window, v, n, 0, NULL, 0, now);
+}
+
+/*****************************************************************************/
+static void
+client_ack_all(unsigned int last, unsigned int now)
+{
+    client_ack_all_window(last, 64, now);
 }
 
 /*****************************************************************************/
@@ -526,9 +554,7 @@ START_TEST(test_send__fragments_and_window)
     /* Acknowledge until everything has gone */
     for (i = 0; i < 20 && rdpeudp_conn_get_send_queue_bytes(conn) > 0; ++i)
     {
-        unsigned char v[1] = {0};
-        unsigned int last = sent[sent_count - 1].seq;
-        client_send(0, last, 64, v, 0, 0, NULL, 0, 200 + i * 50);
+        client_ack_all(sent[sent_count - 1].seq, 200 + i * 50);
     }
     ck_assert_uint_eq(rdpeudp_conn_get_send_queue_bytes(conn), 0);
     for (i = 10; i < sent_count; ++i)
@@ -557,6 +583,98 @@ START_TEST(test_send__respects_peer_window)
 }
 END_TEST
 
+/* mstsc's ACK windows drop by the packets it holds unread. We keep those
+ * plus the packets in flight within the buffer its SYN gave (64) */
+START_TEST(test_send__waits_for_client_to_read)
+{
+    static const unsigned char no_vector[1] = {0};
+    char buf[1100 * 30];
+
+    establish(RDPUDP_PROTOCOL_VERSION_2);
+    client_send(0, SERVER_ISN, 1024, no_vector, 0, 0, NULL, 0, 20);
+    fill(buf, sizeof(buf));
+    rdpeudp_conn_send(conn, buf, sizeof(buf), 100);
+    ck_assert_int_eq(sent_count, 10); /* INITIAL_CWND */
+
+    /* All acked, but 60 wait unread: room for 4, though cwnd is 20 */
+    client_ack_all_window(SERVER_ISN + 10, 1024 - 60, 200);
+    ck_assert_int_eq(sent_count, 14);
+
+    /* The client reads them, and the rest goes */
+    client_ack_all_window(SERVER_ISN + 14, 1024, 300);
+    ck_assert_int_gt(sent_count, 14);
+    ck_assert_uint_eq(rdpeudp_conn_get_send_queue_bytes(conn), 0);
+}
+END_TEST
+
+/* With the window closed and nothing in flight no ACK will come, so the
+ * sender probes with one packet, backing off */
+START_TEST(test_send__probes_closed_window)
+{
+    static const unsigned char no_vector[1] = {0};
+    char buf[1100 * 30];
+    unsigned int now;
+
+    establish(RDPUDP_PROTOCOL_VERSION_2);
+    client_send(0, SERVER_ISN, 1024, no_vector, 0, 0, NULL, 0, 20);
+    fill(buf, sizeof(buf));
+    rdpeudp_conn_send(conn, buf, sizeof(buf), 100);
+    ck_assert_int_eq(sent_count, 10);
+    client_ack_all_window(SERVER_ISN + 10, 1024 - 64, 105);
+    ck_assert_int_eq(sent_count, 10); /* 64 unread: closed */
+
+    ck_assert_int_eq(rdpeudp_conn_get_timeout(conn, 105), 20);
+    now = 125;
+    rdpeudp_conn_check_timers(conn, now);
+    ck_assert_int_eq(sent_count, 11);
+    ck_assert_uint_eq(sent[10].seq, SERVER_ISN + 11);
+
+    /* Still closed: the next probe waits twice as long */
+    client_ack_all_window(SERVER_ISN + 11, 1024 - 64, 130);
+    ck_assert_int_eq(sent_count, 11);
+    ck_assert_int_eq(rdpeudp_conn_get_timeout(conn, 130), 40);
+
+    /* The client has read it all */
+    client_ack_all_window(SERVER_ISN + 11, 1024, 140);
+    ck_assert_int_gt(sent_count, 11);
+}
+END_TEST
+
+/* The last packets of a burst are lost. A tail loss probe resends the
+ * last, and RACK finds the other from its ACK (RFC 8985) */
+START_TEST(test_send__tail_loss_probe)
+{
+    char buf[1100 * 3];
+    unsigned char v[2];
+    unsigned int now;
+
+    establish(RDPUDP_PROTOCOL_VERSION_2);
+    fill(buf, sizeof(buf));
+    rdpeudp_conn_send(conn, buf, 1100 * 3, 100);
+    ck_assert_int_eq(sent_count, 3);
+
+    /* Only 1 arrives */
+    v[0] = elem(1, 1);
+    client_send(0, SERVER_ISN + 1, 64, v, 1, 0, NULL, 0, 110);
+    ck_assert_int_eq(sent_count, 3);
+
+    /* Two round trips later, well before the 300 ms retransmit timer */
+    now = 110 + (unsigned int)rdpeudp_conn_get_timeout(conn, 110);
+    ck_assert_uint_le(now, 140);
+    rdpeudp_conn_check_timers(conn, now);
+    ck_assert_int_eq(sent_count, 4);
+    ck_assert_uint_eq(sent[3].seq, SERVER_ISN + 3);
+
+    /* 3 and 1 arrive. 2 was sent before 3, more than a round trip and a
+     * reordering window ago, so it is lost */
+    v[0] = elem(1, 1);
+    v[1] = elem(0, 1);
+    client_send(0, SERVER_ISN + 3, 64, v, 2, 0, NULL, 0, now + 10);
+    ck_assert_int_eq(sent_count, 5);
+    ck_assert_uint_eq(sent[4].seq, SERVER_ISN + 2);
+}
+END_TEST
+
 START_TEST(test_send__fast_retransmit)
 {
     char buf[5000];
@@ -568,10 +686,10 @@ START_TEST(test_send__fast_retransmit)
     rdpeudp_conn_send(conn, buf, 1100 * 5, 100);
     ck_assert_int_eq(sent_count, 5);
 
-    /* SERVER_ISN + 2 lost, 3, 4 and 5 received */
-    v[0] = elem(1, 1);
+    /* SERVER_ISN + 2 lost, 3, 4 and 5 received. Newest first */
+    v[0] = elem(1, 3);
     v[1] = elem(0, 1);
-    v[2] = elem(1, 3);
+    v[2] = elem(1, 1);
     before = sent_count;
     client_send(0, SERVER_ISN + 5, 64, v, 3, 0, NULL, 0, 150);
     ck_assert_int_eq(sent_count, before + 1);
@@ -581,6 +699,62 @@ START_TEST(test_send__fast_retransmit)
                      sent[1].payload_len);
     /* The sender tells the client it has reacted (3.1.1.8) */
     ck_assert_uint_eq(sent[before].flags & RDPUDP_FLAG_CWR, RDPUDP_FLAG_CWR);
+}
+END_TEST
+
+START_TEST(test_send__mstsc_reordered_acks)
+{
+    char buf[8000];
+    unsigned char v[4];
+    int before;
+    unsigned int now;
+
+    establish(RDPUDP_PROTOCOL_VERSION_2);
+    fill(buf, sizeof(buf));
+    rdpeudp_conn_send(conn, buf, 1100 * 6, 100);
+    ck_assert_int_eq(sent_count, 6);
+
+    /* These are the ACKs mstsc sent when 1 to 6 arrived as 5, 2, 3, 6,
+     * then 4 and 1 were lost (sequence numbers from SERVER_ISN). They
+     * come within RACK's reordering window: the round trip is 10 ms */
+    v[0] = 0x00; /* 5 received */
+    v[1] = 0xc3; /* 4 3 2 1 not yet */
+    client_send(0, SERVER_ISN + 5, 64, v, 2, 0, NULL, 0, 101);
+    v[0] = 0x00; /* 2 */
+    v[1] = 0xc0; /* 1 not yet */
+    client_send(0, SERVER_ISN + 2, 64, v, 2, 0, NULL, 0, 102);
+    ck_assert_int_eq(sent_count, 6);
+    v[0] = 0x01; /* 3 2 */
+    v[1] = 0xc0; /* 1 not yet */
+    client_send(0, SERVER_ISN + 3, 64, v, 2, 0, NULL, 0, 103);
+
+    /* 2, 3 and 5 are acked after 1, so 1 is lost (3.1.1.4.1) */
+    before = 6;
+    ck_assert_int_eq(sent_count, before + 1);
+    ck_assert_uint_eq(sent[before].seq, SERVER_ISN + 1);
+    ck_assert_mem_eq(sent[before].payload, sent[0].payload,
+                     sent[0].payload_len);
+
+    /* Only 5 and 6 are acked after 4: not lost yet */
+    v[0] = 0x01; /* 6 5 */
+    v[1] = 0xc0; /* 4 not yet */
+    v[2] = 0x01; /* 3 2 */
+    v[3] = 0xc0; /* 1 not yet */
+    client_send(0, SERVER_ISN + 6, 64, v, 4, 0, NULL, 0, 104);
+    ck_assert_int_eq(sent_count, before + 1);
+
+    /* But it is once RACK's reordering window has passed (RFC 8985) */
+    now = 104 + (unsigned int)rdpeudp_conn_get_timeout(conn, 104);
+    ck_assert_uint_lt(now, 120);
+    rdpeudp_conn_check_timers(conn, now);
+    ck_assert_int_eq(sent_count, before + 2);
+    ck_assert_uint_eq(sent[before + 1].seq, SERVER_ISN + 4);
+
+    /* Once 1 and 4 arrive, nothing is left in flight */
+    v[0] = 0x05; /* 6 to 1 */
+    client_send(0, SERVER_ISN + 6, 64, v, 1, 0, NULL, 0, 200);
+    /* Only the keepalive timer is left */
+    ck_assert_int_gt(rdpeudp_conn_get_timeout(conn, 200), 15000);
 }
 END_TEST
 
@@ -596,8 +770,18 @@ START_TEST(test_send__retransmit_timer_then_close)
     rdpeudp_conn_send(conn, buf, sizeof(buf), now);
     ck_assert_int_eq(sent_count, 1);
 
-    /* The handshake measured a 10 ms round trip, so the minimum time-out
-     * for version 2 applies */
+    /* The handshake measured a 10 ms round trip. First a tail loss probe
+     * (RFC 8985 7.2): two round trips, plus the client's delayed ACK
+     * (3.1.6.3) as it is the only packet. It doesn't back off */
+    timeout = rdpeudp_conn_get_timeout(conn, now);
+    ck_assert_int_eq(timeout, 2 * 10 + 50);
+    now += (unsigned int)timeout;
+    rdpeudp_conn_check_timers(conn, now);
+    ck_assert_int_eq(sent_count, 2);
+    ck_assert_uint_eq(sent[1].seq, SERVER_ISN + 1);
+    ck_assert_uint_eq(sent[1].flags & RDPUDP_FLAG_CWR, 0);
+
+    /* Then the retransmit timer, with the minimum for version 2 */
     timeout = rdpeudp_conn_get_timeout(conn, now);
     ck_assert_int_eq(timeout, 300);
 
@@ -769,7 +953,11 @@ make_suite_test_xrdp_rdpeudp_conn(void)
     tcase_add_checked_fixture(tc, setup, teardown);
     tcase_add_test(tc, test_send__fragments_and_window);
     tcase_add_test(tc, test_send__respects_peer_window);
+    tcase_add_test(tc, test_send__waits_for_client_to_read);
+    tcase_add_test(tc, test_send__probes_closed_window);
+    tcase_add_test(tc, test_send__tail_loss_probe);
     tcase_add_test(tc, test_send__fast_retransmit);
+    tcase_add_test(tc, test_send__mstsc_reordered_acks);
     tcase_add_test(tc, test_send__retransmit_timer_then_close);
     tcase_add_test(tc, test_send__closed_refuses_data);
     tcase_add_test(tc, test_send__congestion_notification_halves_window);

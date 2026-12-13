@@ -36,6 +36,7 @@ static BIO *client_out;
 static unsigned int server_isn;
 static unsigned int client_seq; /* Last Source sequence number sent */
 static unsigned int server_highest; /* Highest Source Packet received */
+static unsigned int server_reset; /* The server's last snResetSeqNum */
 static int data_datagrams; /* From the server */
 static int whole_records; /* Data datagrams holding exactly one record */
 
@@ -47,6 +48,8 @@ static int plain_len;
 static char tunnel_in[256];
 static int tunnel_in_len;
 static int tunnel_in_pdus;
+
+static struct source_info si;
 
 static void
 tunnel_data(void *user, const char *data, int len)
@@ -84,6 +87,7 @@ setup(void)
     params.cookie = cookie;
     params.tunnel_data = tunnel_data;
     params.user = &tunnel_in;
+    params.si = &si;
     emt = xrdp_rdpemt_create(sv[1], &syn, &params);
     ck_assert_ptr_nonnull(emt);
 
@@ -103,6 +107,7 @@ setup(void)
     plain_len = 0;
     tunnel_in_len = 0;
     tunnel_in_pdus = 0;
+    g_memset(&si, 0, sizeof(si));
 }
 
 /*****************************************************************************/
@@ -150,12 +155,28 @@ client_send(const char *payload, int len)
     d[5] = 64; /* uReceiveWindowSize */
     d[6] = (unsigned char)(flags >> 8);
     d[7] = (unsigned char)flags;
-    /* An empty ACK vector: snSourceAck covers everything */
-    d[8] = 0;
-    d[9] = 0;
-    d[10] = 0;
-    d[11] = 0;
-    pos = 12;
+    /* Everything after the server's reset point has arrived. Newest
+     * first, n + 1 packets per element, as mstsc sends them */
+    {
+        unsigned int left = server_highest - server_reset;
+        int count = 0;
+
+        pos = 10;
+        while (left > 0)
+        {
+            unsigned int run = (left > 64) ? 64 : left;
+            ck_assert_int_lt(count, 512);
+            d[pos++] = (unsigned char)(run - 1);
+            left -= run;
+            ++count;
+        }
+        d[8] = (unsigned char)(count >> 8);
+        d[9] = (unsigned char)count;
+        while ((pos & 3) != 0)
+        {
+            d[pos++] = 0;
+        }
+    }
     if (payload != NULL)
     {
         ++client_seq;
@@ -203,6 +224,7 @@ client_recv(void)
         {
             server_isn = get_be32(d + 8);
             server_highest = server_isn;
+            server_reset = server_isn;
             continue;
         }
         pos = 8;
@@ -213,6 +235,7 @@ client_recv(void)
         }
         if ((flags & RDPUDP_FLAG_ACK_OF_ACKS) != 0)
         {
+            server_reset = get_be32(d + pos);
             pos += 4;
         }
         if ((flags & RDPUDP_FLAG_DATA) != 0)
@@ -222,6 +245,10 @@ client_recv(void)
             const unsigned char *p = d + pos + 8;
 
             pos += 8;
+            if ((int)(seq - server_highest) <= 0)
+            {
+                continue; /* A retransmission, if a test ran slowly */
+            }
             /* No loss on a socketpair: packets come in order */
             ck_assert_uint_eq(seq, server_highest + 1);
             server_highest = seq;
@@ -496,6 +523,100 @@ START_TEST(test_tunnel__recv_data)
 }
 END_TEST
 
+/* Reads and acknowledges the server's datagrams, without decrypting */
+static void
+client_drain(void)
+{
+    int i;
+
+    for (i = 0; i < 100000; ++i)
+    {
+        xrdp_rdpemt_check_wait_objs(emt);
+        if (client_recv() == 0)
+        {
+            break;
+        }
+        client_send(NULL, 0);
+        (void)BIO_reset(client_in);
+    }
+}
+
+START_TEST(test_backpressure__charges_source_until_drained)
+{
+    static char chunk[1500];
+    int i;
+    int backlog;
+
+    connect_tls();
+    send_create_request(REQUEST_ID, cookie);
+
+    /* The client acknowledges nothing: 12 MB is more than the
+     * [MS-RDPEUDP] send queue may hold, yet the tunnel stays open */
+    si.cur_source = XRDP_SOURCE_CHANSRV;
+    for (i = 0; i < 8000; ++i)
+    {
+        ck_assert_int_eq(xrdp_rdpemt_send_data(emt, chunk, sizeof(chunk)), 0);
+    }
+    xrdp_rdpemt_flush(emt);
+    si.cur_source = XRDP_SOURCE_NONE;
+    ck_assert_int_eq(xrdp_rdpemt_get_state(emt), RDPEMT_TUNNEL_OPEN);
+
+    /* All but about 1 MB is charged to chansrv. Charges count plaintext,
+     * and the backlog is mostly ciphertext, a few percent bigger */
+    backlog = xrdp_rdpemt_get_backlog(emt);
+    ck_assert_int_gt(backlog, 11 * 1024 * 1024);
+    ck_assert_int_le(si.source[XRDP_SOURCE_CHANSRV], backlog - 1024 * 1024);
+    ck_assert_int_ge(si.source[XRDP_SOURCE_CHANSRV],
+                     (backlog - 1024 * 1024) / 100 * 95);
+
+    /* Once the client reads it all, nothing is charged */
+    client_drain();
+    ck_assert_int_eq(xrdp_rdpemt_get_state(emt), RDPEMT_TUNNEL_OPEN);
+    ck_assert_int_eq(xrdp_rdpemt_get_backlog(emt), 0);
+    ck_assert_int_eq(si.source[XRDP_SOURCE_CHANSRV], 0);
+}
+END_TEST
+
+START_TEST(test_backpressure__not_charged_to_client_or_none)
+{
+    static char chunk[1500];
+    int i;
+
+    connect_tls();
+    send_create_request(REQUEST_ID, cookie);
+    for (i = 0; i < 2000; ++i)
+    {
+        si.cur_source = (i & 1) ? XRDP_SOURCE_CLIENT : XRDP_SOURCE_NONE;
+        ck_assert_int_eq(xrdp_rdpemt_send_data(emt, chunk, sizeof(chunk)), 0);
+    }
+    xrdp_rdpemt_flush(emt);
+    ck_assert_int_gt(xrdp_rdpemt_get_backlog(emt), 2 * 1024 * 1024);
+    for (i = 0; i < XRDP_SOURCE_MAX_COUNT; ++i)
+    {
+        ck_assert_int_eq(si.source[i], 0);
+    }
+}
+END_TEST
+
+START_TEST(test_backpressure__delete_releases_charges)
+{
+    static char chunk[1500];
+    int i;
+
+    connect_tls();
+    send_create_request(REQUEST_ID, cookie);
+    si.cur_source = XRDP_SOURCE_MOD;
+    for (i = 0; i < 2000; ++i)
+    {
+        ck_assert_int_eq(xrdp_rdpemt_send_data(emt, chunk, sizeof(chunk)), 0);
+    }
+    ck_assert_int_gt(si.source[XRDP_SOURCE_MOD], 0);
+    xrdp_rdpemt_delete(emt, NULL);
+    emt = NULL;
+    ck_assert_int_eq(si.source[XRDP_SOURCE_MOD], 0);
+}
+END_TEST
+
 START_TEST(test_tls_garbage_closes)
 {
     static const char junk[] = "this is not a ClientHello";
@@ -533,6 +654,9 @@ make_suite_test_xrdp_rdpemt(void)
     tcase_add_test(tc, test_tunnel__send_data);
     tcase_add_test(tc, test_tunnel__send_data_needs_open_tunnel);
     tcase_add_test(tc, test_tunnel__recv_data);
+    tcase_add_test(tc, test_backpressure__charges_source_until_drained);
+    tcase_add_test(tc, test_backpressure__not_charged_to_client_or_none);
+    tcase_add_test(tc, test_backpressure__delete_releases_charges);
     tcase_add_test(tc, test_tls_garbage_closes);
     suite_add_tcase(s, tc);
 

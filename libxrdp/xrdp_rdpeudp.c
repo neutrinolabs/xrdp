@@ -237,6 +237,7 @@ libxrdp_udp_attach(struct xrdp_session *session, int sck,
     params.cookie = mt->cookie;
     params.tunnel_data = tunnel_data;
     params.user = rdp->sec_layer;
+    params.si = &session->si;
     mt->udp = xrdp_rdpemt_create(sck, &syn, &params);
     if (mt->udp == NULL)
     {

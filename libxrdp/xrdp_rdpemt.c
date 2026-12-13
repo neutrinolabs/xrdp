@@ -23,6 +23,15 @@
  * Packet, and records are kept small enough to fit. That works whether
  * a client reads the datagrams as a byte stream or one record at a
  * time. We read what clients send as a byte stream.
+ *
+ * Backpressure
+ * ------------
+ * Ciphertext goes to [MS-RDPEUDP] only while its unsent queue is below
+ * RDPEUDP_QUEUE_TARGET; the rest waits here. Like a socket send buffer,
+ * BACKLOG_ALLOWANCE unsent bytes are free. Output beyond that is charged
+ * to the input it came from (struct source_info), so xrdp stops reading
+ * that input until the backlog drains, as it does for TCP. GFX output
+ * has no input source: frame acknowledgements bound it instead.
  */
 
 #if defined(HAVE_CONFIG_H)
@@ -45,6 +54,19 @@
 /* Largest tunnel PDU: a 255 byte header and a 65535 byte payload */
 #define MAX_TUNNEL_PDU (255 + 65535)
 
+/* See "Backpressure" above. The queue target is about two full send
+ * windows, so the link stays busy */
+#define RDPEUDP_QUEUE_TARGET (512 * 1024)
+#define BACKLOG_ALLOWANCE (1024 * 1024)
+
+/* Unsent output charged to an input source, oldest first */
+struct source_charge
+{
+    struct source_charge *next;
+    enum xrdp_source source;
+    int bytes;
+};
+
 struct xrdp_rdpemt
 {
     enum xrdp_rdpemt_state state;
@@ -56,8 +78,10 @@ struct xrdp_rdpemt
     char peer[MAX_PEER_ADDRSTRLEN + 8]; /* address:port */
     int tls_input; /* Ciphertext arrived since we last ran TLS */
 
-    /* Ciphertext from TLS, not yet split into records */
+    /* Ciphertext from TLS, not yet given to [MS-RDPEUDP]. It starts at
+     * tls_out + tls_out_start */
     char *tls_out;
+    int tls_out_start;
     int tls_out_len;
     int tls_out_size;
 
@@ -72,6 +96,11 @@ struct xrdp_rdpemt
 
     void (*tunnel_data)(void *user, const char *data, int len);
     void *user;
+
+    struct source_info *si;
+    struct source_charge *charges;
+    struct source_charge *charges_tail;
+    int charged;
 };
 
 /*****************************************************************************/
@@ -125,15 +154,23 @@ close_connection(struct xrdp_rdpemt *self, const char *reason)
 }
 
 /*****************************************************************************/
-/* Moves ciphertext from TLS into Source Packets, a record in each */
+/* Moves ciphertext from TLS into Source Packets, a record in each, while
+ * the [MS-RDPEUDP] queue is below its target */
 static void
 flush_tls(struct xrdp_rdpemt *self)
 {
     int len;
     int record;
+    const unsigned char *p;
 
     while (1)
     {
+        if (self->tls_out_start > 0)
+        {
+            g_memmove(self->tls_out, self->tls_out + self->tls_out_start,
+                      self->tls_out_len);
+            self->tls_out_start = 0;
+        }
         if (self->tls_out_size - self->tls_out_len < 4096)
         {
             int size = self->tls_out_size * 2 + 4096;
@@ -157,22 +194,124 @@ flush_tls(struct xrdp_rdpemt *self)
         self->tls_out_len += len;
     }
 
-    while (self->tls_out_len >= TLS_RECORD_HEADER)
+    while (self->tls_out_len >= TLS_RECORD_HEADER &&
+            rdpeudp_conn_get_send_queue_bytes(self->conn) <
+            RDPEUDP_QUEUE_TARGET)
     {
-        const unsigned char *p = (const unsigned char *)self->tls_out;
+        p = (const unsigned char *)self->tls_out + self->tls_out_start;
         record = TLS_RECORD_HEADER + ((p[3] << 8) | p[4]);
         if (record > self->tls_out_len)
         {
             break; /* OpenSSL writes whole records, so this won't happen */
         }
-        if (rdpeudp_conn_send(self->conn, self->tls_out, record,
+        if (rdpeudp_conn_send(self->conn, (const char *)p, record,
                               g_get_elapsed_ms()) != 0)
         {
-            close_connection(self, "the send queue is full");
+            close_connection(self, "the [MS-RDPEUDP] connection failed");
             return;
         }
+        self->tls_out_start += record;
         self->tls_out_len -= record;
-        g_memmove(self->tls_out, self->tls_out + record, self->tls_out_len);
+    }
+    if (self->tls_out_len == 0)
+    {
+        self->tls_out_start = 0;
+    }
+}
+
+/*****************************************************************************/
+/* Output not yet given to the [MS-RDPEUDP] socket */
+static int
+get_backlog(const struct xrdp_rdpemt *self)
+{
+    return self->tunnel_out_len + self->tls_out_len +
+           (int)rdpeudp_conn_get_send_queue_bytes(self->conn);
+}
+
+/*****************************************************************************/
+/* Charges the part of a PDU just queued which is beyond the allowance to
+ * the input being processed */
+static void
+charge_source(struct xrdp_rdpemt *self, int len)
+{
+    enum xrdp_source source;
+    int over;
+    struct source_charge *c;
+
+    if (self->si == NULL)
+    {
+        return;
+    }
+    source = self->si->cur_source;
+    if (source == XRDP_SOURCE_NONE || source == XRDP_SOURCE_CLIENT)
+    {
+        /* Replies to the client never hold back reading from it */
+        return;
+    }
+    over = get_backlog(self) - BACKLOG_ALLOWANCE - self->charged;
+    if (over <= 0)
+    {
+        return;
+    }
+    if (over > len)
+    {
+        over = len;
+    }
+
+    c = self->charges_tail;
+    if (c == NULL || c->source != source)
+    {
+        c = g_new0(struct source_charge, 1);
+        if (c == NULL)
+        {
+            return;
+        }
+        c->source = source;
+        if (self->charges_tail == NULL)
+        {
+            self->charges = c;
+        }
+        else
+        {
+            self->charges_tail->next = c;
+        }
+        self->charges_tail = c;
+    }
+    c->bytes += over;
+    self->si->source[source] += over;
+    self->charged += over;
+}
+
+/*****************************************************************************/
+/* Releases charges, oldest first, as the backlog drains to the
+ * allowance. With all set, releases them all */
+static void
+discharge_sources(struct xrdp_rdpemt *self, int all)
+{
+    int keep = 0;
+
+    if (!all && self->state != RDPEMT_CLOSED)
+    {
+        keep = get_backlog(self) - BACKLOG_ALLOWANCE;
+        keep = (keep < 0) ? 0 : keep;
+    }
+    while (self->charged > keep && self->charges != NULL)
+    {
+        struct source_charge *c = self->charges;
+        int d = MIN(c->bytes, self->charged - keep);
+
+        c->bytes -= d;
+        self->charged -= d;
+        self->si->source[c->source] -= d;
+        if (c->bytes == 0)
+        {
+            self->charges = c->next;
+            if (self->charges == NULL)
+            {
+                self->charges_tail = NULL;
+            }
+            g_free(c);
+        }
     }
 }
 
@@ -430,6 +569,7 @@ xrdp_rdpemt_create(int sck, const struct rdpeudp_syn *syn,
     g_memcpy(self->cookie, params->cookie, MULTITRANSPORT_COOKIE_LEN);
     self->tunnel_data = params->tunnel_data;
     self->user = params->user;
+    self->si = params->si;
     g_sck_get_peer_ip_address(sck, ip, sizeof(ip), &port);
     g_snprintf(self->peer, sizeof(self->peer), "%s:%u", ip, port);
     self->tunnel_in = (char *)g_malloc(MAX_TUNNEL_PDU, 0);
@@ -474,6 +614,7 @@ xrdp_rdpemt_delete(struct xrdp_rdpemt *self, const char *reason)
     {
         return;
     }
+    discharge_sources(self, 1);
     if (self->conn != NULL)
     {
         if (reason != NULL)
@@ -535,6 +676,12 @@ xrdp_rdpemt_check_wait_objs(struct xrdp_rdpemt *self)
         process_tls(self);
     }
     rdpeudp_conn_check_timers(self->conn, g_get_elapsed_ms());
+    /* ACKs may have made room */
+    if (self->state == RDPEMT_TUNNEL_OPEN)
+    {
+        flush_tls(self);
+    }
+    discharge_sources(self, 0);
 }
 
 /*****************************************************************************/
@@ -557,6 +704,8 @@ write_tunnel_out(struct xrdp_rdpemt *self)
             close_connection(self, "TLS write failed");
         }
         self->tunnel_out_len = 0;
+        /* So the backlog counts it */
+        flush_tls(self);
     }
 }
 
@@ -579,6 +728,7 @@ xrdp_rdpemt_send_data(struct xrdp_rdpemt *self, const char *data, int len)
     {
         /* Too big to pack: it gets records of its own */
         send_tunnel_pdu(self, RDPTUNNEL_ACTION_DATA, data, len);
+        flush_tls(self);
     }
     else
     {
@@ -590,7 +740,12 @@ xrdp_rdpemt_send_data(struct xrdp_rdpemt *self, const char *data, int len)
         g_memcpy(p + RDPTUNNEL_HEADER_SIZE, data, len);
         self->tunnel_out_len += pdu_len;
     }
-    return (self->state == RDPEMT_TUNNEL_OPEN) ? 0 : 1;
+    if (self->state != RDPEMT_TUNNEL_OPEN)
+    {
+        return 1;
+    }
+    charge_source(self, pdu_len);
+    return 0;
 }
 
 /*****************************************************************************/
@@ -605,4 +760,11 @@ xrdp_rdpemt_flush(struct xrdp_rdpemt *self)
             flush_tls(self);
         }
     }
+}
+
+/*****************************************************************************/
+int
+xrdp_rdpemt_get_backlog(const struct xrdp_rdpemt *self)
+{
+    return get_backlog(self);
 }

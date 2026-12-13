@@ -28,6 +28,7 @@
 #include "arch.h"
 
 struct rdpeudp_syn;
+struct source_info;
 struct xrdp_rdpemt;
 
 enum xrdp_rdpemt_state
@@ -52,6 +53,9 @@ struct xrdp_rdpemt_params
     /* Receives the HigherLayerData of each Tunnel Data PDU */
     void (*tunnel_data)(void *user, const char *data, int len);
     void *user;
+    /* Optional. Output beyond the backlog allowance is charged to
+     * si->cur_source (see struct source_info in trans.h) */
+    struct source_info *si;
 };
 
 /* A parsed RDP_TUNNEL_HEADER */
@@ -114,6 +118,12 @@ xrdp_rdpemt_send_data(struct xrdp_rdpemt *self, const char *data, int len);
  */
 void
 xrdp_rdpemt_flush(struct xrdp_rdpemt *self);
+
+/**
+ * @return bytes of output not yet given to the socket
+ */
+int
+xrdp_rdpemt_get_backlog(const struct xrdp_rdpemt *self);
 
 /**
  * Parses an RDP_TUNNEL_HEADER at the start of data
