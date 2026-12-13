@@ -875,6 +875,17 @@ setup_multitransport(struct xrdp_sec *self, int num_channels)
         return;
     }
 
+    /* We only use the side channel by moving dynamic channels onto it
+     * with soft-sync ([MS-RDPEDYC] 3.1.5.3). Clients without it expect the
+     * server to create dynamic channels on the tunnel itself, which we
+     * don't do, so the side channel would never carry any data */
+    if ((mt->client_flags & SOFTSYNC_TCP_TO_UDP) == 0)
+    {
+        LOG(LOG_LEVEL_INFO, "Not offering a UDP side channel: the client "
+            "does not support soft-sync");
+        return;
+    }
+
     if (self->mcs_layer->iso_layer->selectedProtocol == PROTOCOL_RDP)
     {
         LOG(LOG_LEVEL_INFO, "Not offering a UDP side channel: it needs TLS "
@@ -885,8 +896,7 @@ setup_multitransport(struct xrdp_sec *self, int num_channels)
     /* The channel IDs following the I/O channel are allocated to the
      * static virtual channels. Put the message channel after them */
     self->mcs_layer->msg_chanid = MCS_GLOBAL_CHANNEL + num_channels + 1;
-    mt->server_flags = TRANSPORTTYPE_UDPFECR |
-                       (mt->client_flags & SOFTSYNC_TCP_TO_UDP);
+    mt->server_flags = TRANSPORTTYPE_UDPFECR | SOFTSYNC_TCP_TO_UDP;
     LOG(LOG_LEVEL_INFO, "Offering a reliable UDP side channel "
         "(message channel %d, multitransport flags 0x%8.8x)",
         self->mcs_layer->msg_chanid, mt->server_flags);

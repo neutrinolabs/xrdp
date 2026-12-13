@@ -127,30 +127,27 @@ START_TEST(test_out_gcc_data__multitransport_offered)
                       TRANSPORTTYPE_UDPFECR | SOFTSYNC_TCP_TO_UDP);
     ck_assert_uint_eq(sec_layer->multitransport.server_flags,
                       TRANSPORTTYPE_UDPFECR | SOFTSYNC_TCP_TO_UDP);
-}
-END_TEST
 
-START_TEST(test_out_gcc_data__no_softsync_from_client)
-{
-    const char *p;
-    int len = 0;
-
-    sec_layer->multitransport.client_flags = TRANSPORTTYPE_UDPFECR;
-    ck_assert_int_eq(xrdp_mcs_out_gcc_data(sec_layer), 0);
-
-    p = find_server_block(SEC_TAG_SRV_MULTITRANSPORT, &len);
+    /* RDP 10.6, so that Windows clients send a version 3 SYN with a
+     * cookieHash */
+    p = find_server_block(SEC_TAG_SRV_INFO, &len);
     ck_assert_ptr_nonnull(p);
-    ck_assert_uint_eq(get_le32(p), TRANSPORTTYPE_UDPFECR);
+    ck_assert_uint_eq(get_le32(p), RDP_VERSION_10_6);
 }
 END_TEST
 
 static void
 check_not_offered(void)
 {
+    const char *p;
     int len = 0;
 
     ck_assert_int_eq(xrdp_mcs_out_gcc_data(sec_layer), 0);
     ck_assert_int_eq(mcs_layer->msg_chanid, 0);
+    /* Without a side channel, the server version stays the same */
+    p = find_server_block(SEC_TAG_SRV_INFO, &len);
+    ck_assert_ptr_nonnull(p);
+    ck_assert_uint_eq(get_le32(p), RDP_VERSION_5_PLUS);
     ck_assert_uint_eq(sec_layer->multitransport.server_flags, 0);
     ck_assert_ptr_null(find_server_block(SEC_TAG_SRV_MCS_MSGCHANNEL, &len));
     ck_assert_ptr_null(find_server_block(SEC_TAG_SRV_MULTITRANSPORT, &len));
@@ -189,6 +186,14 @@ END_TEST
 START_TEST(test_out_gcc_data__client_lossy_only)
 {
     sec_layer->multitransport.client_flags = TRANSPORTTYPE_UDPFECL;
+    check_not_offered();
+}
+END_TEST
+
+/* We only use the side channel through soft-sync */
+START_TEST(test_out_gcc_data__no_softsync_from_client)
+{
+    sec_layer->multitransport.client_flags = TRANSPORTTYPE_UDPFECR;
     check_not_offered();
 }
 END_TEST
@@ -262,12 +267,12 @@ make_suite_test_xrdp_multitransport(void)
     tc = tcase_create("xrdp_mcs_out_gcc_data");
     tcase_add_checked_fixture(tc, setup, teardown);
     tcase_add_test(tc, test_out_gcc_data__multitransport_offered);
-    tcase_add_test(tc, test_out_gcc_data__no_softsync_from_client);
     tcase_add_test(tc, test_out_gcc_data__disabled_in_config);
     tcase_add_test(tc, test_out_gcc_data__no_udp_listener);
     tcase_add_test(tc, test_out_gcc_data__standard_rdp_security);
     tcase_add_test(tc, test_out_gcc_data__client_without_msgchannel);
     tcase_add_test(tc, test_out_gcc_data__client_lossy_only);
+    tcase_add_test(tc, test_out_gcc_data__no_softsync_from_client);
     suite_add_tcase(s, tc);
 
     tc = tcase_create("xrdp_sec_process_mcs_data");

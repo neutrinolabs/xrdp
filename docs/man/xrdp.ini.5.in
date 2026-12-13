@@ -305,9 +305,10 @@ If not specified, defaults to \fBnone\fP.
 If set to \fB1\fR, \fBtrue\fR or \fByes\fR, \fBxrdp\fR(8) offers clients
 a reliable UDP side channel (RDP multitransport), and listens on UDP on
 the same ports as TCP. This needs \fBsecurity_layer\fP to be \fBtls\fP
-or \fBnegotiate\fP, and \fBfork\fP to be \fBtrue\fP. Clients which
-support soft-sync move dynamic virtual channels, such as graphics (GFX),
-to the UDP side channel; everything else stays on TCP. Lossy UDP is not
+or \fBnegotiate\fP, and \fBfork\fP to be \fBtrue\fP. It is only
+offered to clients which support soft-sync, which move dynamic virtual
+channels, such as graphics (GFX), to the UDP side channel; everything else
+stays on TCP. Lossy UDP is not
 supported. Experimental.
 If not specified, defaults to \fBfalse\fP.
 

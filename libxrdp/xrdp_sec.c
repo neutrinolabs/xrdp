@@ -1391,12 +1391,8 @@ xrdp_sec_process_multitransport_rsp(struct xrdp_sec *self, struct stream *s)
 
     if (hr == MULTITRANSPORT_HR_S_OK)
     {
-        /* Clients only send success if we advertised soft-sync */
-        if ((mt->server_flags & SOFTSYNC_TCP_TO_UDP) == 0)
-        {
-            LOG(LOG_LEVEL_WARNING, "Client reported UDP side channel success, "
-                "but soft-sync was not negotiated");
-        }
+        /* Clients send success because we offered soft-sync
+         * ([MS-RDPBCGR] 2.2.15.2) */
         mt->state = MT_STATE_ACCEPTED;
         LOG(LOG_LEVEL_INFO, "Client reports the UDP side channel is open");
         /* Move dynamic channels over, if they're ready */
