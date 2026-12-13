@@ -660,8 +660,8 @@ on_packet_acked(struct rdpeudp_conn *self, struct out_pkt *p,
         self->reo_wnd_mult = umin(self->reo_wnd_mult + 1, 4);
         self->reo_wnd_persist = 16;
     }
-    else if (!self->rack_valid || sent_after(p, self->rack_xmit_ms,
-                                              self->rack_seq))
+    else if (!self->rack_valid ||
+             sent_after(p, self->rack_xmit_ms, self->rack_seq))
     {
         self->rack_xmit_ms = p->sent_ms;
         self->rack_seq = p->seq;
