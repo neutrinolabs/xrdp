@@ -241,6 +241,14 @@ xrdp_process_mt_recv(struct xrdp_process *self)
         /* libxrdp owns the socket now */
         libxrdp_udp_attach(self->session, udp_sck, syn, len);
     }
+    else if (len == 0)
+    {
+        /* Stop waiting on it, or it stays readable */
+        LOG(LOG_LEVEL_INFO, "The xrdp listener has gone: no more UDP side "
+            "channels can arrive for this connection");
+        g_sck_close(self->mt_ctrl_sck);
+        self->mt_ctrl_sck = -1;
+    }
 }
 
 /*****************************************************************************/

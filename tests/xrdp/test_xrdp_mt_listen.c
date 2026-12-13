@@ -246,11 +246,20 @@ END_TEST
 START_TEST(test_mt_listen__not_routed_after_child_exits)
 {
     int client = make_client();
+    char data[2048];
+    int udp_sck;
 
     xrdp_mt_listen_child_exited(mt, CHILD_PID);
     send_syn(client, RDPUDP_PROTOCOL_VERSION_3, info.cookie);
     run_listener();
-    ck_assert(!wait_readable(child_ctrl_sck, 100));
+    /* The listener closed its end. On the BSDs that makes ours readable,
+     * as closed: it must not deliver a side channel */
+    if (wait_readable(child_ctrl_sck, 100))
+    {
+        ck_assert_int_eq(xrdp_mt_listen_child_recv(child_ctrl_sck, data,
+                         sizeof(data), &udp_sck), 0);
+        ck_assert_int_eq(udp_sck, -1);
+    }
     g_sck_close(client);
 }
 END_TEST

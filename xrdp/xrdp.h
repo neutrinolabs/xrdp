@@ -260,7 +260,8 @@ xrdp_mt_listen_get_wait_objs(struct xrdp_mt_listen *self,
 void
 xrdp_mt_listen_check_wait_objs(struct xrdp_mt_listen *self);
 /* In a child: receives a UDP socket and the client's first datagram.
- * Returns the datagram length, or -1 */
+ * Returns the datagram length, 0 if the listener has closed its end of
+ * the socketpair, or -1 if nothing usable arrived */
 int
 xrdp_mt_listen_child_recv(int ctrl_sck, char *data, int data_size,
                           int *udp_sck);

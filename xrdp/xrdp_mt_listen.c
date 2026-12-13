@@ -816,7 +816,13 @@ xrdp_mt_listen_child_recv(int ctrl_sck, char *data, int data_size,
 
     *udp_sck = -1;
     len = g_sck_recv_fd_set(ctrl_sck, data, data_size, fds, 1, &fdcount);
-    if (len <= 0 || fdcount != 1)
+    if (len == 0 || (len < 0 && !g_sck_last_error_would_block(ctrl_sck)))
+    {
+        /* On the BSDs, a datagram socketpair reads as closed (or reset)
+         * once the other end is closed. Linux never reports it */
+        return 0;
+    }
+    if (len < 0 || fdcount != 1)
     {
         if (fdcount == 1)
         {
