@@ -1519,7 +1519,7 @@ xrdp_mm_egfx_caps_advertise(void *user, int caps_count,
     {
 #if defined(XRDP_H264)
         if (co->codecs[index] == XTC_H264 && best_h264_index >= 0 &&
-            self->libh264_loaded)
+                self->libh264_loaded)
         {
             LOG(LOG_LEVEL_INFO, "Matched H264 mode");
             best_index = best_h264_index;

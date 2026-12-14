@@ -438,7 +438,7 @@ xrdp_encoder_delete(struct xrdp_encoder *self)
     /* Dropping fifo_processed may discard already-compressed PDUs, so
        flush the bulk compressor history before the next compress call. */
     if (self->mm != NULL && self->mm->egfx != NULL &&
-        self->mm->egfx->bulk != NULL)
+            self->mm->egfx->bulk != NULL)
     {
         self->mm->egfx->bulk->flush = 1;
     }
