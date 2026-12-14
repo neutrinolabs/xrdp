@@ -112,5 +112,5 @@ endif
 if XRDP_BULK
 AM_CPPFLAGS += -DXRDP_BULK
 test_xrdp_LDADD += \
-    $(top_builddir)/libbulk/src/.libs/libbulkrdp8compress.a
+    $(top_builddir)/libbulk/src/libbulkrdp8compress.la
 endif
