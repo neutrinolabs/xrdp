@@ -144,6 +144,7 @@ struct xrdp_egfx_bulk
 {
     void *handle;
     int flush;
+    unsigned int skip_codec_mask;
 };
 
 int

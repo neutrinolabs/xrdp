@@ -762,20 +762,13 @@ xrdp_egfx_send_capsconfirm(struct xrdp_egfx *egfx, int version, int flags)
 #if defined(XRDP_BULK)
 /******************************************************************************/
 static int
-egfx_codec_is_compressed(int codec_id)
+egfx_bulk_skip_codec(const struct xrdp_egfx_bulk *bulk, int codec_id)
 {
-    switch (codec_id)
+    if (bulk == NULL || codec_id < 0 || codec_id >= 32)
     {
-        case XR_RDPGFX_CODECID_CAVIDEO:
-        case XR_RDPGFX_CODECID_CAPROGRESSIVE:
-        case XR_RDPGFX_CODECID_AVC420:
-        case XR_RDPGFX_CODECID_CAPROGRESSIVE_V2:
-        case XR_RDPGFX_CODECID_AVC444:
-        case XR_RDPGFX_CODECID_AVC444V2:
-            return 1;
-        default:
-            return 0;
+        return 0;
     }
+    return (bulk->skip_codec_mask & (1u << codec_id)) != 0;
 }
 #endif
 
@@ -863,7 +856,7 @@ xrdp_egfx_wire_to_surface1(struct xrdp_egfx_bulk *bulk, int surface_id,
         }
 #if defined(XRDP_BULK)
         cflags = BULK_PACKET_COMPR_TYPE_RDP8;
-        if (!egfx_codec_is_compressed(codec_id))
+        if (!egfx_bulk_skip_codec(bulk, codec_id))
         {
             cflags |= BULK_PACKET_COMPRESSED;
         }
@@ -1007,7 +1000,7 @@ xrdp_egfx_wire_to_surface2(struct xrdp_egfx_bulk *bulk, int surface_id,
         }
 #if defined(XRDP_BULK)
         cflags = BULK_PACKET_COMPR_TYPE_RDP8;
-        if (!egfx_codec_is_compressed(codec_id))
+        if (!egfx_bulk_skip_codec(bulk, codec_id))
         {
             cflags |= BULK_PACKET_COMPRESSED;
         }
@@ -1441,7 +1434,8 @@ xrdp_egfx_create(struct xrdp_mm *mm, struct xrdp_egfx **egfx)
     }
 #if defined(XRDP_BULK)
     config = mm->wm->gfx_config;
-    if (config->bulk)
+    self->bulk->skip_codec_mask = config->bulk.skip_codec_mask;
+    if (config->bulk.enabled)
     {
         error = rdp8_compress_create_ex(BULK_PACKET_COMPR_TYPE_RDP8,
                                         &(self->bulk->handle));

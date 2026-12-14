@@ -482,16 +482,74 @@ static int tconfig_load_gfx_order(toml_table_t *tfile, struct xrdp_tconfig_gfx *
     return 0;
 }
 
-static int tconfig_load_gfx_bulk(toml_table_t *tfile, struct xrdp_tconfig_gfx *config)
+struct bulk_codec_name
 {
-    toml_table_t *codec;
+    const char *name;
+    unsigned int codec_id;
+};
+
+static const struct bulk_codec_name g_bulk_codec_names[] =
+{
+    { "UNCOMPRESSED",     0x0000 },
+    { "CAVIDEO",          0x0003 },
+    { "CLEARCODEC",       0x0008 },
+    { "CAPROGRESSIVE",    0x0009 },
+    { "PLANAR",           0x000A },
+    { "AVC420",           0x000B },
+    { "ALPHA",            0x000C },
+    { "CAPROGRESSIVE_V2", 0x000D },
+    { "AVC444",           0x000E },
+    { "AVC444V2",         0x000F },
+    { NULL,               0 }
+};
+
+static int
+tconfig_load_gfx_bulk(toml_table_t *tfile, struct xrdp_tconfig_gfx *config)
+{
+    toml_table_t *bulk;
+    toml_array_t *skip_codec;
     toml_datum_t datum;
 
-    if ((codec = toml_table_in(tfile, "codec")) != NULL)
+    config->bulk.enabled = 0;
+    config->bulk.skip_codec_mask = XTC_BULK_SKIP_CODEC_DEFAULT;
+    if ((bulk = toml_table_in(tfile, "bulk")) != NULL)
     {
-        datum = toml_bool_in(codec, "bulk");
-        config->bulk = datum.ok ? datum.u.b : 0;
+        datum = toml_bool_in(bulk, "enabled");
+        config->bulk.enabled = datum.ok ? datum.u.b : 0;
+
+        if ((skip_codec = toml_array_in(bulk, "skip_codec")) != NULL)
+        {
+            config->bulk.skip_codec_mask = 0;
+            for (int i = 0; ; i++)
+            {
+                datum = toml_string_at(skip_codec, i);
+                if (!datum.ok)
+                {
+                    break;
+                }
+                int found = 0;
+                for (int j = 0; g_bulk_codec_names[j].name != NULL; j++)
+                {
+                    if (g_strcasecmp(datum.u.s, g_bulk_codec_names[j].name) == 0)
+                    {
+                        config->bulk.skip_codec_mask |=
+                            (1u << g_bulk_codec_names[j].codec_id);
+                        found = 1;
+                        break;
+                    }
+                }
+                if (!found)
+                {
+                    TCLOG(LOG_LEVEL_WARNING,
+                          "[bulk] unknown skip_codec '%s'", datum.u.s);
+                }
+                free(datum.u.s);
+            }
+        }
     }
+    TCLOG(LOG_LEVEL_DEBUG, "[bulk] enabled = %s, skip_codec_mask = 0x%x",
+          config->bulk.enabled ? "true" : "false",
+          config->bulk.skip_codec_mask);
     return 0;
 }
 
@@ -554,6 +612,8 @@ tconfig_load_gfx(const char *filename, struct xrdp_tconfig_gfx *config)
     /* Default to just RFX support. in case we can't load anything */
     config->codec.codec_count = 1;
     config->codec.codecs[0] = XTC_RFX;
+    memset(&config->bulk, 0, sizeof(config->bulk));
+    config->bulk.skip_codec_mask = XTC_BULK_SKIP_CODEC_DEFAULT;
     memset(config->x264_param, 0, sizeof(config->x264_param));
 
     if ((fp = fopen(filename, "r")) == NULL)
