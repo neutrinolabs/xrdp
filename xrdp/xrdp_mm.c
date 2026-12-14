@@ -1543,7 +1543,7 @@ xrdp_mm_egfx_caps_advertise(void *user, int caps_count,
         if (self->encoder == NULL || !self->encoder->gfx)
         {
             best_index = -1;
-            self->egfx_flags = 0;
+            self->egfx_flags = XRDP_EGFX_NONE;
         }
     }
 
