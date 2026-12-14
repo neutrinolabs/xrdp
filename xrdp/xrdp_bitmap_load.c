@@ -968,7 +968,7 @@ copy_imlib_data_to_bitmap(struct xrdp_bitmap *self,
         int height = imlib_image_get_height();
         int i;
         int j;
-        DATA32 *bdata;
+        const DATA32 *bdata;
         int color;
         int has_alpha = imlib_image_has_alpha();
         xrdp_bitmap_resize(self, width, height);
