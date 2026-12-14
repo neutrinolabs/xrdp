@@ -29,7 +29,5 @@
 #define CLIP_RESTRICT_IMAGE (1<<2)
 #define CLIP_RESTRICT_ALL 0x7fffffff
 
-int read_entire_packet(struct stream *src, struct stream **dest, int chan_flags, int length, int total_length);
-
 #endif
 

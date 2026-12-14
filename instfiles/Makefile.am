@@ -46,6 +46,7 @@ dist_startscript_DATA = \
   km-00000416.toml \
   km-00000419.toml \
   km-0000041d.toml \
+  km-0000041f.toml \
   km-00000424.toml \
   km-00000426.toml \
   km-00010426.toml \
@@ -105,6 +106,7 @@ endif
 if FREEBSD
 	sed -e 's|%%PREFIX%%|$(prefix)|g' \
 	    -e 's|%%LOCALSTATEDIR%%|$(localstatedir)|g' \
+	    -e 's|%%SYSCONFSUBDIR%%|$(sysconfsubdir)|g' \
 		-i '' \
 		$(DESTDIR)$(sysconfdir)/rc.d/xrdp \
 		$(DESTDIR)$(sysconfdir)/rc.d/xrdp-sesman

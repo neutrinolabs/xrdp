@@ -111,8 +111,10 @@ auth_userpass(const char *user, const char *pass,
     if (encr != NULL)
     {
         const char *epass;
+        // GHSA-3rww-h298-82rx : Disallow empty passwords
         if ((epass = crypt(pass, encr)) != NULL &&
-                g_strcmp(encr, epass) == 0)
+                g_strcmp(encr, epass) == 0 &&
+                pass[0] != '\0')
         {
             status = E_SCP_LOGIN_OK;
         }
@@ -171,6 +173,14 @@ auth_uds(const char *user, enum scp_login_status *errorcode)
     return (status == E_SCP_LOGIN_OK) ? &success : NULL;
 }
 
+
+/******************************************************************************/
+int
+auth_put_env(struct auth_info *auth_info, const char *name,
+             const char *value)
+{
+    return g_setenv(name, value, 1) != 0;
+}
 
 /******************************************************************************/
 /* returns error */

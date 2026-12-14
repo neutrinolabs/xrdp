@@ -91,15 +91,39 @@ struct xrdp_drdynvc_procs
     int (*open_response)(struct xrdp_process *id, int chan_id,
                          int creation_status);
     int (*close_response)(struct xrdp_process *id, int chan_id);
-    int (*data_first)(struct xrdp_process *id, int chan_id,
-                      char *data, int bytes, int total_bytes);
-    int (*data)(struct xrdp_process *id, int chan_id, char *data, int bytes);
+    // Only set data_first if you want to be responsible for
+    // defragging your own PDUs. Otherwise the channel
+    // process will do it for you.
+    int (*data_first)(struct xrdp_process *id, int chan_id, struct stream *s,
+                      int total_bytes);
+    int (*data)(struct xrdp_process *id, int chan_id, struct stream *s);
 };
 
 /* Defined in xrdp_client_info.h */
 struct display_size_description;
 
-/***
+/**
+ * Allocate nonpaged storage quota for the XRDP library
+ *
+ * The XRDP library uses nonpaged storage (if available) to store
+ * presistent data structures containing sensitive information. This
+ * routine should be called before libxrdp_init() to try to allocate quota
+ * for these structures.
+ *
+ * This routine allocates no memory, but tries to raise the process
+ * quota for nonpaged memory allocations so that future memory allocations
+ * will succeed.
+ *
+ * Ideally this call will be made with privilege (hence the name). Failures
+ * are logged.
+ *
+ * @param thread_count Number of threads in this process needing
+ *                     nonpaged storage.
+ */
+void
+libxrdp_priv_preinit(unsigned short thread_count);
+
+/**
  * Initialise the XRDP library
  *
  * @param proc XRDP instance to use with this library

@@ -32,6 +32,25 @@
 #define TS_MONITOR_ATTRIBUTES_SIZE 20 /* [MS-RDPBCGR] 2.2.1.3.9 */
 
 /******************************************************************************/
+void EXPORT_CC
+libxrdp_priv_preinit(unsigned short thread_count)
+{
+    size_t pagesize = g_pagesize();
+    if (pagesize != 0)
+    {
+        unsigned page_count = 0;
+        // Work out the number of pages needed for xrdp_sec, and xrdp_rdp
+        // (e.e. xrdp_client_info). These are persistent and contain
+        // security information.
+        page_count += (sizeof(struct xrdp_sec) + (pagesize - 1)) / pagesize;
+        page_count += (sizeof(struct xrdp_rdp) + (pagesize - 1)) / pagesize;
+
+        // Request non-paged storage for each thread
+        g_request_nonpaged(page_count * thread_count);
+    }
+}
+
+/******************************************************************************/
 struct xrdp_session *EXPORT_CC
 libxrdp_init(struct xrdp_process *id, struct trans *trans, const char *xrdp_ini)
 {
@@ -101,11 +120,12 @@ libxrdp_disconnect(struct xrdp_session *session, int errinfo)
             rv = xrdp_rdp_send_set_error(rdp, errinfo);
         }
 
-        if (rv == 0)
-        {
-            rv = xrdp_rdp_send_deactivate(rdp);
-        }
-
+        /* [MS-RDPBCGR] 1.3.1.4.2 and 1.3.1.4.3 make the Deactivate All PDU
+         * optional on a server-initiated disconnect. Windows (10, Server 2025)
+         * does not send it, and after it some clients (e.g. FreeRDP) expect a
+         * capability re-exchange and report the disconnect as an error.
+         * So, as Windows does, go straight to the MCS Disconnect Provider
+         * Ultimatum. */
         if (rv == 0)
         {
             rv = xrdp_rdp_disconnect(rdp);
@@ -600,7 +620,8 @@ libxrdp_send_bitmap(struct xrdp_session *session, int width, int height,
                     lines_sending = xrdp_bitmap32_compress(data, width, height,
                                                            s, 32,
                                                            (MAX_BITMAP_BUF_SIZE - 100) - total_bufsize,
-                                                           i - 1, temp_s, e, 0x10);
+                                                           i - 1, temp_s, e,
+                                                           BMC_FLAGS_RLE);
                     LOG_DEVEL(LOG_LEVEL_DEBUG, "libxrdp_send_bitmap: i %d lines_sending %d",
                               i, lines_sending);
                 }

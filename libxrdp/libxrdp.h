@@ -98,8 +98,10 @@ struct xrdp_fastpath
 
 
 /* sec */
+/* This contains sensitive security information, and should be non-paged */
 struct xrdp_sec
 {
+    int nonpaged; // Allocated from nonpaged storage?
     struct xrdp_rdp *rdp_layer; /* owner */
     struct xrdp_mcs *mcs_layer;
     struct xrdp_fastpath *fastpath_layer;
@@ -111,6 +113,7 @@ struct xrdp_sec
     struct stream server_mcs_data;
     int decrypt_use_count;
     int encrypt_use_count;
+    unsigned int decrypt_total_count; /* RC4 decrypts so far, never reset (salted MAC) */
     char decrypt_key[16];
     char encrypt_key[16];
     char decrypt_update_key[16];
@@ -143,13 +146,16 @@ struct xrdp_drdynvc
     int status; /* see XRDP_DRDYNVC_STATUS_* */
     int flags;
     int pad0;
+    struct dyn_dechunker *dc; // Use to dechunk fragments
     int (*open_response)(struct xrdp_process *id, int chan_id,
                          int creation_status);
     int (*close_response)(struct xrdp_process *id, int chan_id);
-    int (*data_first)(struct xrdp_process *id, int chan_id, char *data,
-                      int bytes, int total_bytes);
-    int (*data)(struct xrdp_process *id, int chan_id, char *data, int bytes);
+    int (*data_first)(struct xrdp_process *id, int chan_id, struct stream *s,
+                      int total_bytes);
+    int (*data)(struct xrdp_process *id, int chan_id, struct stream *s);
 };
+
+struct vc_dechunker; // Forward declaration
 
 /* channel */
 struct xrdp_channel
@@ -158,13 +164,15 @@ struct xrdp_channel
     struct xrdp_mcs *mcs_layer;
     int drdynvc_channel_id;
     int drdynvc_state;
-    struct stream *s;
-    struct xrdp_drdynvc drdynvcs[256];
+    struct vc_dechunker *drdynvc_dc;
+    struct xrdp_drdynvc drdynvcs[DRDYNVC_CHANNEL_COUNT];
 };
 
 /* rdp */
+/* This contains sensitive security information in client_info */
 struct xrdp_rdp
 {
+    int nonpaged; // Allocated from nonpaged storage?
     struct xrdp_session *session;
     struct xrdp_sec *sec_layer;
     int share_id;
@@ -588,6 +596,11 @@ int
 xrdp_orders_send_switch_os_surface(struct xrdp_orders *self, int id);
 
 /* xrdp_bitmap_compress.c */
+
+/* Flags used by xrdp_bitmap32_compress() */
+#define BMC_FLAGS_RLE     0x10
+#define BMC_FLAGS_NOALPHA 0x20
+
 int
 xrdp_bitmap_compress(char *in_data, int width, int height,
                      struct stream *s, int bpp, int byte_limit,

@@ -79,6 +79,10 @@ xrdp_process_loop(struct xrdp_process *self, struct stream *s)
         {
             LOG_DEVEL(LOG_LEVEL_TRACE, "calling xrdp_wm_init and creating wm");
             self->wm = xrdp_wm_create(self, self->session->client_info);
+            if (self->wm == NULL)
+            {
+                rv = 1;
+            }
             /* at this point the wm(window manager) is created and
                wm::login_state is WMLS_RESET and wm::login_state_event is set
                so xrdp_wm_init should be called by xrdp_wm_check_wait_objs

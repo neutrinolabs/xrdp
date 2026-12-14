@@ -24,11 +24,14 @@
 #include "parse.h"
 #include "log.h"
 
+struct vc_dechunker;
+
 struct chan_item
 {
     int id;
     int flags;
     char name[16];
+    struct vc_dechunker *dc; /**< Used to dechunk incoming channel data */
 };
 
 int
@@ -62,8 +65,10 @@ struct chansrv_drdynvc_procs
 {
     int (*open_response)(int chan_id, int creation_status);
     int (*close_response)(int chan_id);
-    int (*data_first)(int chan_id, char *data, int bytes, int total_bytes);
-    int (*data)(int chan_id, char *data, int bytes);
+    // Set data_first to NULL to have the dechunker automatically
+    // handle channel fragments
+    int (*data_first)(int chan_id, struct stream *s, int total_bytes);
+    int (*data)(int chan_id, struct stream *s);
 };
 
 int

@@ -23,8 +23,10 @@
 #endif
 #include "xrdp_mm.h"
 #include "xrdp.h"
+#include "xrdp_login_lvgl.h"
 #include "log.h"
 #include "string_calls.h"
+#include "explicit_bzero.h"
 #include "guid.h"
 #include "ms-rdpedisp.h"
 #include "ms-rdpbcgr.h"
@@ -228,6 +230,7 @@ xrdp_mm_delete(struct xrdp_mm *self)
     trans_delete(self->sesman_trans);
     self->sesman_trans = 0;
     list_delete(self->login_names);
+    list_erase_strings(self->login_values); // Mat contain sensitive info
     list_delete(self->login_values);
     list_delete(self->resize_queue);
     g_free(self->resize_data);
@@ -306,6 +309,32 @@ xrdp_mm_send_sys_login_request(struct xrdp_mm *self, const char *username,
 }
 
 /*****************************************************************************/
+/* The codec negotiated with the client, for the session manager. The
+   encoder exists by now: a GFX client has advertised its capabilities
+   before the login completes (gfx_delay_autologin covers autologin). */
+static const char *
+xrdp_mm_get_codec_name(struct xrdp_mm *self)
+{
+    if (self->encoder == NULL)
+    {
+        return "";
+    }
+    switch (self->wm->client_info->capture_code)
+    {
+        case CC_SUF_A2: /* FALLTHROUGH */
+        case CC_GFX_A2:
+            return "h264";
+        case CC_SUF_RFX: /* FALLTHROUGH */
+        case CC_GFX_PRO:
+            return "rfx";
+        case CC_SIMPLE:
+            return (self->wm->client_info->jpeg_codec_id != 0) ? "jpeg" : "";
+        default:
+            return "";
+    }
+}
+
+/*****************************************************************************/
 /* Send a create session request to sesman */
 static int
 xrdp_mm_create_session(struct xrdp_mm *self)
@@ -351,7 +380,8 @@ xrdp_mm_create_session(struct xrdp_mm *self)
                  xserverbpp,
                  self->wm->client_info->program,
                  self->wm->client_info->directory,
-                 self->wm->pro_layer->lis_layer->startup_params->instance_name);
+                 self->wm->pro_layer->lis_layer->startup_params->instance_name,
+                 xrdp_mm_get_codec_name(self));
     }
 
     return rv;
@@ -760,15 +790,18 @@ xrdp_mm_process_rail_update_window_text(struct xrdp_mm *self, struct stream *s)
     int flags;
     int rv;
     int window_id;
-    struct rail_window_state_order rwso;
+    struct rail_window_state_order rwso = {0};
 
     LOG(LOG_LEVEL_DEBUG, "xrdp_mm_process_rail_update_window_text:");
+    if (!s_check_rem_and_log(s, 12, "Parsing RAIL update window text header"))
+    {
+        return 1;
+    }
     in_uint32_le(s, window_id);
     in_uint32_le(s, flags);
-    LOG(LOG_LEVEL_DEBUG, "  update window title info: 0x%8.8x", window_id);
-
-    g_memset(&rwso, 0, sizeof(rwso));
     in_uint32_le(s, size); /* title size */
+
+    LOG(LOG_LEVEL_DEBUG, "  update window title info: 0x%8.8x", window_id);
     if (size < 0 || !s_check_rem(s, size))
     {
         LOG(LOG_LEVEL_ERROR, "%s : invalid window text size %d",
@@ -801,30 +834,31 @@ xrdp_mm_process_rail_update_window_text(struct xrdp_mm *self, struct stream *s)
 static int
 xrdp_mm_process_rail_drawing_orders(struct xrdp_mm *self, struct stream *s)
 {
-    int order_type;
-    int rv;
-
-    rv = 0;
-    in_uint32_le(s, order_type);
-
-    switch (order_type)
+    // Check the order_type is present in the stream
+    int rv = !s_check_rem_and_log(s, 4, "Parsing RAIL drawing order_type");
+    if (rv == 0)
     {
-        case 2: /* create_window */
-            xrdp_mm_process_rail_create_window(self, s);
-            break;
-        case 4: /* destroy_window */
-            xrdp_mm_process_rail_destroy_window(self, s);
-            break;
-        case 6: /* show_window */
-            rv = xrdp_mm_process_rail_show_window(self, s);
-            break;
-        case 8: /* update title info */
-            rv = xrdp_mm_process_rail_update_window_text(self, s);
-            break;
-        default:
-            break;
-    }
+        int order_type;
+        in_uint32_le(s, order_type);
 
+        switch (order_type)
+        {
+            case 2: /* create_window */
+                xrdp_mm_process_rail_create_window(self, s);
+                break;
+            case 4: /* destroy_window */
+                xrdp_mm_process_rail_destroy_window(self, s);
+                break;
+            case 6: /* show_window */
+                rv = xrdp_mm_process_rail_show_window(self, s);
+                break;
+            case 8: /* update title info */
+                rv = xrdp_mm_process_rail_update_window_text(self, s);
+                break;
+            default:
+                break;
+        }
+    }
     return rv;
 }
 
@@ -930,7 +964,8 @@ xrdp_mm_egfx_send_planar_bitmap(struct xrdp_mm *self,
             }
             lines = libxrdp_planar_compress(pixels, bwidth, bheight, comp_s,
                                             32, GFX_PLANAR_BYTES, bheight - 1,
-                                            temp_s, 0, 0x10);
+                                            temp_s, 0,
+                                            (BMC_FLAGS_RLE | BMC_FLAGS_NOALPHA));
             comp_s->end = comp_s->p;
             comp_s->p = comp_s->data;
             if (lines != bheight)
@@ -1041,15 +1076,6 @@ static int
 dynamic_monitor_close_response(struct xrdp_process *id, int chan_id)
 {
     LOG_DEVEL(LOG_LEVEL_TRACE, "dynamic_monitor_close_response:");
-    return 0;
-}
-
-/******************************************************************************/
-static int
-dynamic_monitor_data_first(struct xrdp_process *id, int chan_id,
-                           char *data, int bytes, int total_bytes)
-{
-    LOG_DEVEL(LOG_LEVEL_TRACE, "dynamic_monitor_data_first:");
     return 0;
 }
 
@@ -1529,12 +1555,9 @@ add_resize_request_to_queue(struct xrdp_mm *self,
 
 /******************************************************************************/
 static int
-dynamic_monitor_data(struct xrdp_process *id, int chan_id,
-                     char *data, int bytes)
+dynamic_monitor_data(struct xrdp_process *id, int chan_id, struct stream *s)
 {
     int error = 0;
-    struct stream ls;
-    struct stream *s;
     int msg_type;
     int msg_length;
     struct xrdp_wm *wm;
@@ -1552,20 +1575,33 @@ dynamic_monitor_data(struct xrdp_process *id, int chan_id,
         return error;
     }
 
-    g_memset(&ls, 0, sizeof(ls));
-    ls.data = data;
-    ls.p = ls.data;
-    ls.size = bytes;
-    ls.end = ls.data + bytes;
-    s = &ls;
+    if (!s_check_rem_and_log(s, 4 + 4,
+                             "Parsing DISPLAYCONTROL_HEADER"))
+    {
+        return 1;
+    }
     in_uint32_le(s, msg_type);
     in_uint32_le(s, msg_length);
     LOG_DEVEL(LOG_LEVEL_DEBUG,
               "dynamic_monitor_data: msg_type %d msg_length %d",
               msg_type, msg_length);
 
-    if (msg_type != DISPLAYCONTROL_PDU_TYPE_MONITOR_LAYOUT
-            && msg_length >= 0)
+    // [MS-RDPEDISP] 2.2.1.1 msg_length is the length of the PDU including
+    // the 8 byte header. It cannot be less than 8 bytes, or extend past
+    // the end of the PDU. We'll correct for the header size and check it.
+    msg_length = (msg_length >= 8) ? msg_length - 8 : -1;
+
+    if (msg_length < 0 || msg_length > s_rem(s))
+    {
+        LOG(LOG_LEVEL_ERROR, "Bad length for DISPLAYCONTROL_HEADER");
+        return 1;
+    }
+
+    // Fold the length into the stream, so we can use standard facilities for
+    // checking the PDU fields are present.
+    s->end = s->p + msg_length;
+
+    if (msg_type != DISPLAYCONTROL_PDU_TYPE_MONITOR_LAYOUT)
     {
         // Unsupported message types
         switch (msg_type)
@@ -1583,6 +1619,11 @@ dynamic_monitor_data(struct xrdp_process *id, int chan_id,
                 break;
         }
         return 0;
+    }
+    if (!s_check_rem_and_log(s, 4,
+                             "Parsing DISPLAYCONTROL_MONITOR_LAYOUT_PDU"))
+    {
+        return 1;
     }
     in_uint32_le(s, monitor_layout_size);
     if (monitor_layout_size != 40)
@@ -1796,17 +1837,7 @@ process_display_control_monitor_layout_data(struct xrdp_wm *wm)
             break;
 
         case WMRZ_ENCODER_CREATE:
-            if (mm->egfx_up)
-            {
-                xrdp_mm_egfx_create_surfaces(mm);
-            }
-            mm->encoder = xrdp_encoder_create(mm);
-
-            // Ack all frames to speed up resize.
-            module->mod_frame_ack(module, 0, INT_MAX);
-
-            // Restart module output after resizing and invalidating
-            // the screen. This causes an automatic redraw.
+            // Resize the screen to the target size
             error = xrdp_bitmap_resize(
                         wm->screen, desc_width, desc_height);
             if (error != 0)
@@ -1816,6 +1847,18 @@ process_display_control_monitor_layout_data(struct xrdp_wm *wm)
                           " xrdp_bitmap_resize failed %d", error);
                 return advance_error(error, mm);
             }
+
+            // Create the encoder and surfaces
+            if (mm->egfx_up)
+            {
+                xrdp_mm_egfx_create_surfaces(mm);
+            }
+            mm->encoder = xrdp_encoder_create(mm);
+
+            // Ack all frames to speed up resize.
+            module->mod_frame_ack(module, 0, INT_MAX);
+
+            // Redraw the screen
             xrdp_bitmap_invalidate(wm->screen, 0);
             xrdp_rdp_suppress_output(wm->session->rdp,
                                      0, XSO_REASON_DYNAMIC_RESIZE,
@@ -1840,6 +1883,43 @@ resize_queue_source_to_str(enum resize_queue_source src)
         /* default */ "<unknown>";
 }
 #endif
+
+/******************************************************************************/
+/* Is a queued layout the one the session already has? The bounding box alone
+   is not enough: one monitor can grow while another keeps the box the same
+   (monitor 1 going fullscreen from 1920x896 beside a 1920x1072 monitor 2),
+   and comparing only session_width/height dropped that resize. Compares the
+   non-negative minfo_wm, so a layout that only moves as a whole is the same,
+   and the scale factors, which a backend may apply per monitor. */
+static int
+display_size_description_equal(const struct display_size_description *a,
+                               const struct display_size_description *b)
+{
+    unsigned int index;
+
+    if (a->session_width != b->session_width ||
+            a->session_height != b->session_height ||
+            a->monitorCount != b->monitorCount)
+    {
+        return 0;
+    }
+    for (index = 0; index < a->monitorCount &&
+            index < CLIENT_MONITOR_DATA_MAXIMUM_MONITORS; index++)
+    {
+        const struct monitor_info *ma = &a->minfo_wm[index];
+        const struct monitor_info *mb = &b->minfo_wm[index];
+
+        if (ma->left != mb->left || ma->top != mb->top ||
+                ma->right != mb->right || ma->bottom != mb->bottom ||
+                ma->is_primary != mb->is_primary ||
+                ma->desktop_scale_factor != mb->desktop_scale_factor ||
+                ma->device_scale_factor != mb->device_scale_factor)
+        {
+            return 0;
+        }
+    }
+    return 1;
+}
 
 /******************************************************************************/
 static int
@@ -1890,16 +1970,14 @@ dynamic_monitor_process_queue(struct xrdp_mm *self)
         const struct display_size_description *current_size
                 = &wm->client_info->display_sizes;
 
-        const int already_this_size = queued_size->session_width
-                                      == current_size->session_width
-                                      && queued_size->session_height
-                                      == current_size->session_height;
+        const int already_this_size =
+            display_size_description_equal(queued_size, current_size);
 
         if (already_this_size)
         {
             LOG(LOG_LEVEL_DEBUG,
                 "dynamic_monitor_process_queue: Not resizing."
-                " Already this size. (w: %d x h: %d)",
+                " Already this layout. (w: %d x h: %d)",
                 queued_size->session_width,
                 queued_size->session_height);
         }
@@ -1974,7 +2052,7 @@ dynamic_monitor_initialize(struct xrdp_mm *self)
     g_memset(&d_procs, 0, sizeof(d_procs));
     d_procs.open_response = dynamic_monitor_open_response;
     d_procs.close_response = dynamic_monitor_close_response;
-    d_procs.data_first = dynamic_monitor_data_first;
+    d_procs.data_first = NULL; // Defragging handled elsewhere
     d_procs.data = dynamic_monitor_data;
     flags = 0;
     error = libxrdp_drdynvc_open(self->wm->session,
@@ -2101,7 +2179,7 @@ xrdp_mm_drdynvc_open_response(struct xrdp_process *id, int chan_id,
     struct trans *trans;
     struct stream *s;
     struct xrdp_wm *wm;
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "xrdp_mm_drdynvc_open_response: "
               " chan_id %d creation_status %d",
@@ -2132,7 +2210,7 @@ xrdp_mm_drdynvc_close_response(struct xrdp_process *id, int chan_id)
     struct trans *trans;
     struct stream *s;
     struct xrdp_wm *wm;
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
 
     wm = id->wm;
     trans = wm->mm->chan_trans;
@@ -2154,65 +2232,66 @@ xrdp_mm_drdynvc_close_response(struct xrdp_process *id, int chan_id)
 /*****************************************************************************/
 /* part data from client going to channel server */
 static int
-xrdp_mm_drdynvc_data_first(struct xrdp_process *id, int chan_id, char *data,
-                           int bytes, int total_bytes)
+xrdp_mm_drdynvc_data_first(struct xrdp_process *id, int chan_id,
+                           struct stream *s, int total_bytes)
 {
     struct trans *trans;
-    struct stream *s;
+    struct stream *out_s;
     struct xrdp_wm *wm;
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
+    int bytes = s_rem(s);
 
     // Size of PDU sent to chansrv
-    int pdu_size = 8 + 8 + 4 + 4 + 4 + bytes;
+    int pdu_size = 8 + 8 + 4 + 4 + bytes;
     wm = id->wm;
     trans = wm->mm->chan_trans;
-    s = trans_get_out_s(trans, pdu_size);
-    if (s == NULL)
+    out_s = trans_get_out_s(trans, pdu_size);
+    if (out_s == NULL)
     {
         return 1;
     }
-    out_uint32_le(s, 0); /* version */
-    out_uint32_le(s, pdu_size);
-    out_uint32_le(s, 17); /* msg id */
-    out_uint32_le(s, pdu_size - 8);
+    out_uint32_le(out_s, 0); /* version */
+    out_uint32_le(out_s, pdu_size);
+    out_uint32_le(out_s, 17); /* msg id */
+    out_uint32_le(out_s, pdu_size - 8);
     chansrv_chan_id = wm->mm->xr2cr_cid_map[chan_id];
-    out_uint32_le(s, chansrv_chan_id);
-    out_uint32_le(s, bytes);
-    out_uint32_le(s, total_bytes);
-    out_uint8a(s, data, bytes);
-    s_mark_end(s);
+    out_uint32_le(out_s, chansrv_chan_id);
+    out_uint32_le(out_s, total_bytes);
+    // Caller works out 'bytes' value from incoming stream length
+    out_uint8p(out_s, s->p, bytes);
+    s_mark_end(out_s);
     return trans_write_copy(trans);
 }
 
 /*****************************************************************************/
 /* data from client going to channel server */
 static int
-xrdp_mm_drdynvc_data(struct xrdp_process *id, int chan_id,
-                     char *data, int bytes)
+xrdp_mm_drdynvc_data(struct xrdp_process *id, int chan_id, struct stream *s)
 {
     struct trans *trans;
-    struct stream *s;
+    struct stream *out_s;
     struct xrdp_wm *wm;
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
+    int bytes = s_rem(s);
 
     // Size of PDU sent to chansrv
-    int pdu_size = 8 + 8 + 4 + 4 + bytes;
+    int pdu_size = 8 + 8 + 4 + bytes;
     wm = id->wm;
     trans = wm->mm->chan_trans;
-    s = trans_get_out_s(trans, pdu_size);
-    if (s == NULL)
+    out_s = trans_get_out_s(trans, pdu_size);
+    if (out_s == NULL)
     {
         return 1;
     }
-    out_uint32_le(s, 0); /* version */
-    out_uint32_le(s, pdu_size);
-    out_uint32_le(s, 19); /* msg id */
-    out_uint32_le(s, pdu_size - 8);
+    out_uint32_le(out_s, 0); /* version */
+    out_uint32_le(out_s, pdu_size);
+    out_uint32_le(out_s, 19); /* msg id */
+    out_uint32_le(out_s, pdu_size - 8);
     chansrv_chan_id = wm->mm->xr2cr_cid_map[chan_id];
-    out_uint32_le(s, chansrv_chan_id);
-    out_uint32_le(s, bytes);
-    out_uint8a(s, data, bytes);
-    s_mark_end(s);
+    out_uint32_le(out_s, chansrv_chan_id);
+    // Caller works out 'bytes' value from incoming stream length
+    out_uint8p(out_s, s->p, bytes);
+    s_mark_end(out_s);
     return trans_write_copy(trans);
 }
 
@@ -2226,7 +2305,7 @@ xrdp_mm_trans_process_drdynvc_channel_open(struct xrdp_mm *self,
     int flags;
     int error;
     int chan_id;
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
     char name[1024 + 1];
     struct xrdp_drdynvc_procs procs;
 
@@ -2251,9 +2330,9 @@ xrdp_mm_trans_process_drdynvc_channel_open(struct xrdp_mm *self,
     }
     in_uint32_le(s, flags);
     in_uint32_le(s, chansrv_chan_id);
-    if (chansrv_chan_id < 0 || chansrv_chan_id > 255)
+    if (chansrv_chan_id >= DRDYNVC_CHANNEL_COUNT)
     {
-        LOG(LOG_LEVEL_ERROR, "Attempting to open invalid chansrv channel %d",
+        LOG(LOG_LEVEL_ERROR, "Attempting to open invalid chansrv channel %u",
             chansrv_chan_id);
         return 1;
     }
@@ -2290,7 +2369,7 @@ static int
 xrdp_mm_trans_process_drdynvc_channel_close(struct xrdp_mm *self,
         struct stream *s)
 {
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
     int chan_id;
     int error;
 
@@ -2299,9 +2378,9 @@ xrdp_mm_trans_process_drdynvc_channel_close(struct xrdp_mm *self,
         return 1;
     }
     in_uint32_le(s, chansrv_chan_id);
-    if (chansrv_chan_id < 0 || chansrv_chan_id > 255)
+    if (chansrv_chan_id >= DRDYNVC_CHANNEL_COUNT)
     {
-        LOG(LOG_LEVEL_ERROR, "Attempting to close invalid chansrv channel %d",
+        LOG(LOG_LEVEL_ERROR, "Attempting to close invalid chansrv channel %u",
             chansrv_chan_id);
         return 1;
     }
@@ -2321,7 +2400,7 @@ static int
 xrdp_mm_trans_process_drdynvc_data_first(struct xrdp_mm *self,
         struct stream *s)
 {
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
     int chan_id;
     int error;
     int data_bytes;
@@ -2333,6 +2412,13 @@ xrdp_mm_trans_process_drdynvc_data_first(struct xrdp_mm *self,
         return 1;
     }
     in_uint32_le(s, chansrv_chan_id);
+    if (chansrv_chan_id >= DRDYNVC_CHANNEL_COUNT)
+    {
+        LOG(LOG_LEVEL_ERROR,
+            "Attempting to send to invalid chansrv channel %u",
+            chansrv_chan_id);
+        return 1;
+    }
     in_uint32_le(s, data_bytes);
     in_uint32_le(s, total_bytes);
     if ((!s_check_rem(s, data_bytes)))
@@ -2356,7 +2442,7 @@ static int
 xrdp_mm_trans_process_drdynvc_data(struct xrdp_mm *self,
                                    struct stream *s)
 {
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
     int chan_id;
     int error;
     int data_bytes;
@@ -2367,6 +2453,13 @@ xrdp_mm_trans_process_drdynvc_data(struct xrdp_mm *self,
         return 1;
     }
     in_uint32_le(s, chansrv_chan_id);
+    if (chansrv_chan_id >= DRDYNVC_CHANNEL_COUNT)
+    {
+        LOG(LOG_LEVEL_ERROR,
+            "Attempting to send to invalid chansrv channel %u",
+            chansrv_chan_id);
+        return 1;
+    }
     in_uint32_le(s, data_bytes);
     if ((!s_check_rem(s, data_bytes)))
     {
@@ -2585,7 +2678,6 @@ static int
 xrdp_mm_get_sesman_port(char *port, int port_bytes)
 {
     int fd;
-    int error;
     int index;
     char *val;
     char cfg_file[256];
@@ -2593,8 +2685,8 @@ xrdp_mm_get_sesman_port(char *port, int port_bytes)
     struct list *values;
 
     g_memset(cfg_file, 0, sizeof(char) * 256);
-    /* default to port 3350 */
-    strlcpy(port, "3350", port_bytes);
+    /* An empty port selects sesman's default socket */
+    port[0] = '\0';
     /* see if port is in sesman.ini file */
     g_snprintf(cfg_file, 255, "%s/sesman.ini", XRDP_CFG_PATH);
     fd = g_file_open_ro(cfg_file);
@@ -2616,14 +2708,11 @@ xrdp_mm_get_sesman_port(char *port, int port_bytes)
                 {
                     if (g_strcasecmp(val, "ListenPort") == 0)
                     {
+                        /* Pass the value on as sesman reads it: a socket
+                         * name or path, or an obsolete TCP port number that
+                         * the SCP layer ignores */
                         val = (char *)list_get_item(values, index);
-                        error = g_atoi(val);
-
-                        if ((error > 0) && (error < 65000))
-                        {
-                            strlcpy(port, val, port_bytes);
-                        }
-
+                        strlcpy(port, val, port_bytes);
                         break;
                     }
                 }
@@ -2668,8 +2757,8 @@ xrdp_mm_process_channel_data(struct xrdp_mm *self, tbus param1, tbus param2,
             return 1;
         }
 
-        // Size of PDU sent to chansrv
-        int pdu_size = 8 + 8 + 2 + 2 + 2 + 4 + length;
+        // Size of PDU sent to chansrv (process_message_channel_data())
+        int pdu_size = 8 + 8 + 2 + 2 + 4 + length;
 
         struct stream *s = trans_get_out_s(self->chan_trans, pdu_size);
         if (s != 0)
@@ -2680,8 +2769,8 @@ xrdp_mm_process_channel_data(struct xrdp_mm *self, tbus param1, tbus param2,
             out_uint32_le(s, pdu_size - 8);
             out_uint16_le(s, id);
             out_uint16_le(s, flags);
-            out_uint16_le(s, length);
             out_uint32_le(s, total_length);
+            // Caller works out 'length' value from incoming stream length
             out_uint8a(s, data, length);
             s_mark_end(s);
             rv = trans_force_write(self->chan_trans);
@@ -2709,12 +2798,12 @@ xrdp_mm_process_login_response(struct xrdp_mm *self)
         {
             char buff[128];
             scp_login_status_to_str(login_result, buff, sizeof(buff));
-            xrdp_wm_log_msg(self->wm, LOG_LEVEL_INFO, "%s", buff);
+            xrdp_wm_log_msg(self->wm, LOG_LEVEL_ERROR, "%s", buff);
 
             if (login_result == E_SCP_LOGIN_NOT_AUTHENTICATED &&
                     self->wm->pamerrortxt[0] != '\0')
             {
-                xrdp_wm_log_msg(self->wm, LOG_LEVEL_INFO, "%s",
+                xrdp_wm_log_msg(self->wm, LOG_LEVEL_ERROR, "%s",
                                 self->wm->pamerrortxt);
             }
 
@@ -2730,7 +2819,7 @@ xrdp_mm_process_login_response(struct xrdp_mm *self)
             {
                 if (login_result == E_SCP_LOGIN_NOT_AUTHENTICATED)
                 {
-                    xrdp_wm_log_msg(self->wm, LOG_LEVEL_INFO, "%s",
+                    xrdp_wm_log_msg(self->wm, LOG_LEVEL_ERROR, "%s",
                                     "Login retry limit reached");
                 }
                 xrdp_mm_logwnd_fatal(self,
@@ -2792,7 +2881,7 @@ xrdp_mm_process_create_session_response(struct xrdp_mm *self)
         {
             char buff[128];
             scp_screate_status_to_str(status, buff, sizeof(buff));
-            xrdp_wm_log_msg(self->wm, LOG_LEVEL_INFO,
+            xrdp_wm_log_msg(self->wm, LOG_LEVEL_ERROR,
                             "Can't create session for user %s - %s",
                             username, buff);
             /* Leave the sesman connection open for further login attenpts */
@@ -2849,7 +2938,7 @@ xrdp_mm_process_connect_session_response(struct xrdp_mm *self)
                 username = "???";
             }
 
-            xrdp_wm_log_msg(self->wm, LOG_LEVEL_INFO,
+            xrdp_wm_log_msg(self->wm, LOG_LEVEL_ERROR,
                             "Can't create session for user %s - %s",
                             username, buff);
             xrdp_mm_logwnd_fatal(self,
@@ -3033,7 +3122,7 @@ parse_chansrvport(const char *value, char dest[], int dest_size, int uid)
 
         g_snprintf(dest, dest_size, XRDP_CHANSRV_STR, uid, dstr);
     }
-    else
+    else if (dest != NULL && dest_size > 0)
     {
         strlcpy(dest, value, dest_size);
     }
@@ -3510,12 +3599,6 @@ xrdp_mm_connect_sm(struct xrdp_mm *self)
                                 "Connecting to display server");
                 /* This is synchronous - no reply message expected */
                 status = xrdp_mm_display_server_connect(self);
-                if (status == 0)
-                {
-                    // This is as good a place as any to start processing
-                    // the resize_queue
-                    start_processing_resize_queue(self);
-                }
             }
             break;
 
@@ -4023,7 +4106,11 @@ xrdp_mm_check_wait_objs(struct xrdp_mm *self)
         }
     }
 
-    if (self->wm->screen_dirty_region != NULL)
+    // Only consider sending the dirty region of the WM screen if a resize
+    // is not in progress. This revents unnecessary client updates, and also
+    // prevents us sending EGFX PDUs while we have no surfaces, if the module
+    // is using the WM screen.
+    if (self->wm->screen_dirty_region != NULL && self->resize_data == NULL)
     {
         if (xrdp_region_not_empty(self->wm->screen_dirty_region))
         {
@@ -4175,6 +4262,19 @@ server_init_xkb_layout(struct xrdp_mod *mod,
                        struct xrdp_client_info *client_info)
 {
     xrdp_init_xkb_layout(client_info);
+}
+
+
+/*****************************************************************************/
+/* Start the resize queue (called from a module) */
+static void
+server_start_resize_queue(struct xrdp_mod *mod)
+{
+    struct xrdp_wm *wm;
+    if ((wm = (struct xrdp_wm *)mod->wm) != NULL && wm->mm != NULL)
+    {
+        start_processing_resize_queue(wm->mm);
+    }
 }
 
 
@@ -4551,8 +4651,7 @@ server_set_pointer(struct xrdp_mod *mod, int x, int y,
     struct xrdp_wm *wm;
 
     wm = (struct xrdp_wm *)(mod->wm);
-    xrdp_wm_pointer(wm, data, mask, x, y, 0, 32, 32);
-    return 0;
+    return xrdp_wm_pointer(wm, data, mask, x, y, 0, 32, 32);
 }
 
 /*****************************************************************************/
@@ -4563,8 +4662,7 @@ server_set_pointer_ex(struct xrdp_mod *mod, int x, int y,
     struct xrdp_wm *wm;
 
     wm = (struct xrdp_wm *)(mod->wm);
-    xrdp_wm_pointer(wm, data, mask, x, y, bpp, 32, 32);
-    return 0;
+    return xrdp_wm_pointer(wm, data, mask, x, y, bpp, 32, 32);
 }
 
 /*****************************************************************************/
@@ -4576,8 +4674,7 @@ server_set_pointer_large(struct xrdp_mod *mod, int x, int y,
     struct xrdp_wm *wm;
 
     wm = (struct xrdp_wm *)(mod->wm);
-    xrdp_wm_pointer(wm, data, mask, x, y, bpp, width, height);
-    return 0;
+    return xrdp_wm_pointer(wm, data, mask, x, y, bpp, width, height);
 }
 
 /*****************************************************************************/
@@ -5375,6 +5472,7 @@ xrdp_mm_setup_mod1(struct xrdp_mm *self)
             self->mod->server_bell_trigger = server_bell_trigger;
             self->mod->server_chansrv_in_use = server_chansrv_in_use;
             self->mod->server_init_xkb_layout = server_init_xkb_layout;
+            self->mod->server_start_resize_queue = server_start_resize_queue;
             self->mod->server_fill_rect = server_fill_rect;
             self->mod->server_screen_blt = server_screen_blt;
             self->mod->server_paint_rect = server_paint_rect;
@@ -5457,6 +5555,8 @@ xrdp_mm_setup_mod2(struct xrdp_mm *self)
 
     rv = 1; /* failure */
     g_memset(text, 0, sizeof(text));
+
+    xrdp_login_lvgl_prepare_connect(self->wm);
 
     if (!g_is_wait_obj_set(self->wm->pro_layer->self_term_event))
     {

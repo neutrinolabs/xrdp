@@ -48,6 +48,7 @@
 #include <string.h>
 
 #include "arch.h"
+#include "dechunker.h"
 #include "parse.h"
 #include "os_calls.h"
 #include "string_calls.h"
@@ -132,6 +133,9 @@ static void devredir_proc_cid_rmdir_or_file_resp(IRP *irp,
 static void devredir_proc_cid_rename_file(IRP *irp, enum NTSTATUS IoStatus);
 static void devredir_proc_cid_rename_file_resp(IRP *irp,
         enum NTSTATUS IoStatus);
+static void devredir_proc_cid_open(    IRP *irp,
+                                       struct stream *s_in,
+                                       enum NTSTATUS IoStatus);
 static void devredir_proc_cid_lookup(  IRP *irp,
                                        struct stream *s_in,
                                        enum NTSTATUS IoStatus);
@@ -144,6 +148,8 @@ static void devredir_proc_cid_statfs(  IRP *irp,
 static void devredir_proc_cid_statfs_resp(IRP *irp,
         struct stream *s_in,
         enum NTSTATUS IoStatus);
+static void issue_setattr_eof(IRP *irp, tui64 size);
+
 /* Other local functions */
 static void devredir_send_server_core_cap_req(void);
 static void devredir_send_server_clientID_confirm(void);
@@ -303,53 +309,21 @@ LinuxToWindowsFilePerm(tui32 lperm)
  * @return 0 on success, -1 on failure
  *****************************************************************************/
 
-int
-devredir_data_in(struct stream *s, int chan_id, int chan_flags, int length,
-                 int total_length)
+static int
+process_devredir_pdu(struct stream *s)
 {
-    struct stream *ls;
     tui16          comp_type;
     tui16          pktID;
     tui16          minor_ver;
     int            rv = 0;
 
-    /*
-     * handle packet fragmentation
-     */
-    if ((chan_flags & 3) == 3)
-    {
-        /* all data contained in one packet */
-        ls = s;
-    }
-    else
-    {
-        /* is this is the first packet? */
-        if (chan_flags & 1)
-        {
-            xstream_new(g_input_stream, total_length);
-        }
-
-        xstream_copyin(g_input_stream, s->p, length);
-
-        /* in last packet, chan_flags & 0x02 will be true */
-        if ((chan_flags & 2) == 0)
-        {
-            return 0;
-        }
-
-        s_mark_end(g_input_stream);
-        g_input_stream->p = g_input_stream->data;
-        ls = g_input_stream;
-    }
-
     /* read header from incoming data */
-    if (!s_check_rem_and_log(ls, 4, "Parsing [MS-RDPEFS] RDPDR_HEADER"))
+    if (!s_check_rem_and_log(s, 4, "Parsing [MS-RDPEFS] RDPDR_HEADER"))
     {
-        rv = -1;
-        goto done;
+        return -1;
     }
-    xstream_rd_u16_le(ls, comp_type);
-    xstream_rd_u16_le(ls, pktID);
+    xstream_rd_u16_le(s, comp_type);
+    xstream_rd_u16_le(s, pktID);
 
     /* for now we only handle core type, not printers */
     if (comp_type != RDPDR_CTYP_CORE)
@@ -357,23 +331,23 @@ devredir_data_in(struct stream *s, int chan_id, int chan_flags, int length,
         LOG_DEVEL(LOG_LEVEL_ERROR, "invalid component type in response; expected 0x%x got 0x%x",
                   RDPDR_CTYP_CORE, comp_type);
 
-        rv = -1;
-        goto done;
+        return -1;
     }
 
     /* figure out what kind of response we have gotten */
     switch (pktID)
     {
         case PAKID_CORE_CLIENTID_CONFIRM:
-            if (!s_check_rem_and_log(ls, 6, "Parsing [MS-RDPEFS] DR_CORE_CLIENT_ANNOUNCE_RSP"))
+            if (!s_check_rem_and_log(s, 2 + 2 + 4, "Parsing [MS-RDPEFS] "
+                                     "DR_CORE_CLIENT_ANNOUNCE_RSP"))
             {
                 rv = -1;
             }
             else
             {
-                xstream_seek(ls, 2);  /* major version, we ignore it */
-                xstream_rd_u16_le(ls, minor_ver);
-                xstream_rd_u32_le(ls, g_clientID);
+                xstream_seek(s, 2);  /* major version, we ignore it */
+                xstream_rd_u16_le(s, minor_ver);
+                xstream_rd_u32_le(s, g_clientID);
 
                 g_client_rdp_version = minor_ver;
 
@@ -409,7 +383,7 @@ devredir_data_in(struct stream *s, int chan_id, int chan_flags, int length,
             break;
 
         case PAKID_CORE_CLIENT_CAPABILITY:
-            rv = devredir_proc_client_core_cap_resp(ls);
+            rv = devredir_proc_client_core_cap_resp(s);
             if (rv == 0)
             {
                 if ((g_ccap.extended_pdu & RDPDR_USER_LOGGEDON_PDU) != 0)
@@ -426,15 +400,15 @@ devredir_data_in(struct stream *s, int chan_id, int chan_flags, int length,
             break;
 
         case PAKID_CORE_DEVICELIST_ANNOUNCE:
-            rv = devredir_proc_client_devlist_announce_req(ls);
+            rv = devredir_proc_client_devlist_announce_req(s);
             break;
 
         case PAKID_CORE_DEVICELIST_REMOVE:
-            rv = devredir_proc_client_devlist_remove_req(ls);
+            rv = devredir_proc_client_devlist_remove_req(s);
             break;
 
         case PAKID_CORE_DEVICE_IOCOMPLETION:
-            rv = devredir_proc_device_iocompletion(ls);
+            rv = devredir_proc_device_iocompletion(s);
             break;
 
         default:
@@ -442,12 +416,50 @@ devredir_data_in(struct stream *s, int chan_id, int chan_flags, int length,
             break;
     }
 
-done:
+    return rv;
+}
 
-    if (g_input_stream)
+/**
+ * @brief process incoming data
+ *
+ * @return 0 on success, -1 on failure
+ *****************************************************************************/
+
+int
+devredir_data_in(struct stream *s,
+                 struct vc_dechunker *dc,
+                 int chan_id, int chan_flags,
+                 int total_length)
+{
+    int rv;
+    enum vc_dechunker_status dechunker_status;
+    struct stream *dc_s;
+    dechunker_status = vc_dechunker_process_chunk(
+                           dc, s, chan_flags, total_length);
+    switch (dechunker_status)
     {
-        xstream_free(g_input_stream);
-        g_input_stream = NULL;
+        case E_VC_INLINE_CHUNK:
+            rv = process_devredir_pdu(s);
+            break;
+
+        case E_VC_IN_PROGRESS:
+            return 0;
+            break;
+
+        case E_VC_READY:
+            dc_s = vc_dechunker_get_stream(dc);
+            rv = process_devredir_pdu(dc_s);
+            free_stream(dc_s);
+            break;
+
+        case E_VC_ERROR:
+            // Error has been logged
+            return 1;
+
+        default:
+            LOG(LOG_LEVEL_ERROR, "Dechunker returned unknown error %d",
+                (int)dechunker_status);
+            rv = 1;
     }
 
     return rv;
@@ -1026,16 +1038,16 @@ devredir_proc_client_devlist_remove_req(struct stream *s)
         return -1;
     }
     xstream_rd_u32_le(s, device_count);
-    if (!s_check_rem_and_log(s, 4 * device_count,
-                             "Parsing [MS-RDPEFS] DR_DEVICELIST_REMOVE list"))
-    {
-        return -1;
-    }
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "num of devices removed: %d", device_count);
     {
         for (i = 0; i < device_count; i++)
         {
+            if (!s_check_rem_and_log(s, 4, "Parsing [MS-RDPEFS] "
+                                     "DR_DEVICELIST_REMOVE list"))
+            {
+                return -1;
+            }
             xstream_rd_u32_le(s, device_id);
             xfuse_delete_share(device_id);
         }
@@ -1130,18 +1142,7 @@ devredir_proc_device_iocompletion(struct stream *s)
                 break;
 
             case CID_OPEN_REQ:
-                if (!s_check_rem_and_log(s, 4, "Parsing [MS-RDPEFS] DR_CREATE_RSP"))
-                {
-                    return -1;
-                }
-                xstream_rd_u32_le(s, irp->FileId);
-
-                xfuse_devredir_cb_open_file((struct state_open *) irp->fuse_info,
-                                            IoStatus, DeviceId, irp->FileId);
-                if (IoStatus != STATUS_SUCCESS)
-                {
-                    devredir_irp_delete(irp);
-                }
+                devredir_proc_cid_open(irp, s, IoStatus);
                 break;
 
             case CID_READ:
@@ -1655,8 +1656,7 @@ devredir_file_create(struct state_create *fusep, tui32 device_id,
             irp->gen.create.creating_dir = 0;
         }
 
-        //CreateDisposition = CD_FILE_CREATE;
-        CreateDisposition  = 0x02; /* got this value from windows */
+        CreateDisposition = CD_FILE_CREATE;
 
         rval = devredir_send_drive_create_request(device_id, path,
                DesiredAccess, CreateOptions,
@@ -1693,6 +1693,8 @@ devredir_file_open(struct state_open *fusep, tui32 device_id,
 
         irp->fuse_info = fusep;
 
+        irp->gen.open.state = E_OPEN_GET_FH;
+
         switch (flags & O_ACCMODE)
         {
             case O_RDONLY:
@@ -1703,6 +1705,10 @@ devredir_file_open(struct state_open *fusep, tui32 device_id,
             case O_WRONLY:
                 LOG_DEVEL(LOG_LEVEL_DEBUG, "open file in O_WRONLY");
                 DesiredAccess = DA_FILE_WRITE_DATA | DA_SYNCHRONIZE;
+                if ((flags & O_TRUNC) != 0)
+                {
+                    irp->gen.open.send_o_trunc = 1;
+                }
                 break;
 
             default:
@@ -1715,10 +1721,21 @@ devredir_file_open(struct state_open *fusep, tui32 device_id,
                 /* O_RDONLY instead of O_RDWR mode                */
                 DesiredAccess = DA_FILE_READ_DATA | DA_FILE_WRITE_DATA |
                                 DA_SYNCHRONIZE | 0x00000010;
+                if ((flags & O_TRUNC) != 0)
+                {
+                    irp->gen.open.send_o_trunc = 1;
+                }
         }
 
-        CreateOptions = CO_FILE_SYNCHRONOUS_IO_NONALERT;
-        CreateDisposition = CD_FILE_OPEN; // WAS 1
+        CreateOptions = 0;
+        /*
+         *  According to [MS-RDPEFS] 2.2.1.4.1, implementing
+         *  O_TRUNC atomically should be possible by setting using
+         *  CD_FILE_OVERWRITE rather than CD_FILE_OPEN while opening the
+         *  file, but this doesn't seem to work with mstsc.exe - it
+         *  alwayd returns STATUS_INVALID_PARAMETER
+         */
+        CreateDisposition = CD_FILE_OPEN;
 
         rval = devredir_send_drive_create_request(device_id, path,
                DesiredAccess, CreateOptions,
@@ -1797,8 +1814,7 @@ devredir_rmdir_or_file(struct state_remove *fusep, tui32 device_id,
         //                CO_FILE_SYNCHRONOUS_IO_NONALERT;
         CreateOptions = 0x020; /* got this value from windows */
 
-        //CreateDisposition = CD_FILE_OPEN; // WAS 1
-        CreateDisposition = 0x01; /* got this value from windows */
+        CreateDisposition = CD_FILE_OPEN;
 
         rval = devredir_send_drive_create_request(device_id, path,
                DesiredAccess, CreateOptions,
@@ -1974,7 +1990,7 @@ int devredir_file_rename(struct state_rename *fusep, tui32 device_id,
 
         DesiredAccess = DA_FILE_WRITE_ATTRIBUTES | DA_DELETE;
         CreateOptions = 0;
-        CreateDisposition = CD_FILE_OPEN; // WAS 1
+        CreateDisposition = CD_FILE_OPEN;
 
         rval = devredir_send_drive_create_request(device_id, old_name,
                DesiredAccess, CreateOptions,
@@ -2203,6 +2219,9 @@ static void issue_lookup(IRP *irp, int lookup_type)
 
 /*
  * Parses an incoming FileBasicInformation structure
+ * ([MS-FSCC] 2.4.7 and [MS-RDPEFS] 2.2.3.3.8)
+ *
+ * @pre s_check_rem(s_in, FILE_BASIC_INFORMATION_SIZE) != 0
  *****************************************************************************/
 static void lookup_read_basic_attributes(IRP *irp, struct stream *s_in)
 {
@@ -2234,6 +2253,9 @@ static void lookup_read_basic_attributes(IRP *irp, struct stream *s_in)
 
 /*
  * Parses an incoming FileStandardInformation structure
+ * ([MS-FSCC] 2.4.47 and [MS-RDPEFS] 2.2.3.3.8)
+ *
+ * @pre s_check_rem(s_in, FILE_STD_INFORMATION_SIZE) != 0
  *****************************************************************************/
 static void lookup_read_standard_attributes(IRP *irp, struct stream *s_in)
 {
@@ -2278,6 +2300,83 @@ static void lookup_done(IRP *irp, enum NTSTATUS IoStatus)
     }
 }
 
+/*
+ * open has a mini state machine built-in, as may need to issue
+ * multiple I/O requests, but unlike lookup these are not always the same.
+ */
+static void
+devredir_proc_cid_open(IRP *irp,
+                       struct stream *s_in,
+                       enum NTSTATUS IoStatus)
+{
+    tui32 response_longword;
+    LOG_DEVEL(LOG_LEVEL_DEBUG, "entry state is %d", irp->gen.open.state);
+    if (IoStatus != STATUS_SUCCESS)
+    {
+        /* This is common to all open states */
+        LOG_DEVEL(LOG_LEVEL_DEBUG,
+                  "last open call returned with IoStatus=0x%08x", IoStatus);
+    }
+    else if (!s_check_rem(s_in, 4))
+    {
+        // All of our expected replies parse a longword response. Check it's
+        // been provided.
+        LOG(LOG_LEVEL_ERROR,
+            "devredir_proc_cid_open: Length response error");
+        IoStatus = STATUS_INFO_LENGTH_MISMATCH;
+    }
+    else
+    {
+        xstream_rd_u32_le(s_in, response_longword);
+        switch (irp->gen.open.state)
+        {
+            case E_OPEN_GET_FH:
+                /* We've been sent the file ID */
+                irp->FileId = response_longword;
+                if (irp->gen.open.send_o_trunc)
+                {
+                    irp->gen.open.state = E_OPEN_CHECK_EOF;
+                    issue_setattr_eof(irp, 0);
+                    return; // No more to do
+                }
+                break;
+
+            case E_OPEN_CHECK_EOF:
+                /* Returned length what we expected? */
+                if (response_longword != FILE_END_OF_FILE_INFORMATION_SIZE)
+                {
+                    LOG_DEVEL(LOG_LEVEL_ERROR, "Expected FILE_BASIC_INFORMATION length"
+                              "%d, got len=%d",
+                              FILE_BASIC_INFORMATION_SIZE, response_longword);
+                    IoStatus = STATUS_INFO_LENGTH_MISMATCH;
+                }
+                break;
+        }
+    }
+
+    xfuse_devredir_cb_open_file((struct state_open *) irp->fuse_info,
+                                IoStatus, irp->DeviceId, irp->FileId);
+
+    if (IoStatus != STATUS_SUCCESS)
+    {
+        if (irp->FileId != 0)
+        {
+            /* We've had a fail with an open file handle - close it */
+            irp->completion_type = CID_CLOSE;
+            devredir_send_drive_close_request(RDPDR_CTYP_CORE,
+                                              PAKID_CORE_DEVICE_IOREQUEST,
+                                              irp->DeviceId,
+                                              irp->FileId,
+                                              irp->CompletionId,
+                                              IRP_MJ_CLOSE, IRP_MN_NONE, 32);
+        }
+        else
+        {
+            devredir_irp_delete(irp);
+        }
+    }
+}
+
 
 /*
  * lookup has a mini state machine built-in, as it needs to issue
@@ -2288,7 +2387,7 @@ devredir_proc_cid_lookup(IRP *irp,
                          struct stream *s_in,
                          enum NTSTATUS IoStatus)
 {
-    tui32 Length;
+    tui32 Length = 0;
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "entry state is %d", irp->gen.lookup.state);
     if (IoStatus != STATUS_SUCCESS)
@@ -2304,17 +2403,32 @@ devredir_proc_cid_lookup(IRP *irp,
         {
             case E_LOOKUP_GET_FH:
                 /* We've been sent the file ID */
-                xstream_rd_u32_le(s_in, irp->FileId);
-                issue_lookup(irp, FileBasicInformation);
-                irp->gen.lookup.state = E_LOOKUP_CHECK_BASIC;
+                if (!s_check_rem(s_in, 4))
+                {
+                    LOG_DEVEL(LOG_LEVEL_ERROR,
+                              "FileId missing from DR_CREATE_RSP");
+                    IoStatus = STATUS_INFO_LENGTH_MISMATCH;
+                }
+                else
+                {
+                    xstream_rd_u32_le(s_in, irp->FileId);
+                    issue_lookup(irp, FileBasicInformation);
+                    irp->gen.lookup.state = E_LOOKUP_CHECK_BASIC;
+                }
                 break;
 
             case E_LOOKUP_CHECK_BASIC:
                 /* Returned length what we expected? */
-                xstream_rd_u32_le(s_in, Length);
-                if (Length != FILE_BASIC_INFORMATION_SIZE)
+                if (s_check_rem(s_in, 4))
                 {
-                    LOG_DEVEL(LOG_LEVEL_ERROR, "Expected FILE_BASIC_INFORMATION length"
+                    xstream_rd_u32_le(s_in, Length);
+                }
+                // Check both the presented length and the actual length
+                if (!s_check_rem(s_in, FILE_BASIC_INFORMATION_SIZE) ||
+                        Length != FILE_BASIC_INFORMATION_SIZE)
+                {
+                    LOG_DEVEL(LOG_LEVEL_ERROR,
+                              "Expected FILE_BASIC_INFORMATION length"
                               "%d, got len=%d",
                               FILE_BASIC_INFORMATION_SIZE, Length);
                     IoStatus = STATUS_INFO_LENGTH_MISMATCH;
@@ -2330,12 +2444,17 @@ devredir_proc_cid_lookup(IRP *irp,
 
             case E_LOOKUP_CHECK_EOF:
                 /* Returned length what we expected? */
-                xstream_rd_u32_le(s_in, Length);
-                if (Length != FILE_STD_INFORMATION_SIZE)
+                if (s_check_rem(s_in, 4))
                 {
-                    LOG_DEVEL(LOG_LEVEL_ERROR, "Expected FILE_STD_INFORMATION length"
-                              "%d, got len=%d",
-                              FILE_STD_INFORMATION_SIZE, Length);
+                    xstream_rd_u32_le(s_in, Length);
+                }
+                // Check both the presented length and the actual length
+                if (!s_check_rem(s_in, FILE_STD_INFORMATION_SIZE) ||
+                        Length != FILE_STD_INFORMATION_SIZE)
+                {
+                    LOG(LOG_LEVEL_ERROR, "Expected FILE_STD_INFORMATION length"
+                        "%d, got len=%d",
+                        FILE_STD_INFORMATION_SIZE, Length);
                     IoStatus = STATUS_INFO_LENGTH_MISMATCH;
                 }
                 else
@@ -2400,12 +2519,24 @@ devredir_proc_cid_statfs_resp(IRP *irp,
                               enum NTSTATUS IoStatus)
 {
     struct statvfs fss = {0};
-    tui32 Length;
+    tui32 Length = 0;
     if (IoStatus == STATUS_SUCCESS)
     {
-        xstream_rd_u32_le(s_in, Length);
-        if (Length != FILE_FS_FULL_SIZE_INFORMATION_SIZE)
+        // Can we read the length OK? If not, default it.
+        if (s_check_rem(s_in, 4))
         {
+            xstream_rd_u32_le(s_in, Length);
+        }
+        // The stream must contain enough for the required data element
+        // ([MS-FSCC] 2.5.4). If the previous test failed, this one will too.
+        if (!s_check_rem_and_log(s_in, FILE_FS_FULL_SIZE_INFORMATION_SIZE,
+                                 "Reading FILE_FS_FULL_SIZE_INFORMATION"))
+        {
+            IoStatus = STATUS_INFO_LENGTH_MISMATCH;
+        }
+        else if (Length != FILE_FS_FULL_SIZE_INFORMATION_SIZE)
+        {
+            // Indicated length should match too.
             LOG_DEVEL(LOG_LEVEL_ERROR,
                       "Expected FILE_FS_FULL_SIZE_INFORMATION_SIZE length"
                       " %d, got len=%d",
@@ -2528,7 +2659,7 @@ static void issue_setattr_basic(IRP *irp)
  *
  * References : [MS-RDPEFS] 2.2.3.3.9  [MS-FSCC] 2.4.13
  *****************************************************************************/
-static void issue_setattr_eof(IRP *irp)
+static void issue_setattr_eof(IRP *irp, tui64 size)
 {
     struct stream *s;
     int  bytes;
@@ -2542,13 +2673,13 @@ static void issue_setattr_eof(IRP *irp)
     xstream_wr_u32_le(s, FILE_END_OF_FILE_INFORMATION_SIZE);
     /* buffer length             */
     xstream_seek(s, 24);         /* padding                   */
-    xstream_wr_u64_le(s, (tui64)irp->gen.setattr.fattr.size);
-    /* File size                 */
+    xstream_wr_u64_le(s, size);  /* File size                 */
     /* send to client */
     bytes = xstream_len(s);
     send_channel_data(g_rdpdr_chan_id, s->data, bytes);
     xstream_free(s);
 }
+
 
 /*
  * Completes a setattr request and returns status to the caller.
@@ -2588,7 +2719,7 @@ devredir_proc_cid_setattr(IRP *irp,
 {
 #define TO_SET_BASIC_ATTRS (TO_SET_MODE | \
                             TO_SET_ATIME | TO_SET_MTIME)
-    tui32 Length;
+    tui32 response_longword;
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "entry state is %d", irp->gen.setattr.state);
     if (IoStatus != STATUS_SUCCESS)
@@ -2597,24 +2728,35 @@ devredir_proc_cid_setattr(IRP *irp,
         LOG_DEVEL(LOG_LEVEL_DEBUG, "last setattr returned with IoStatus=0x%08x", IoStatus);
         setattr_done(irp, IoStatus);
     }
+    else if (!s_check_rem(s_in, 4))
+    {
+        // All of our expected replies parse a longword response. Check it's
+        // been provided.
+        LOG(LOG_LEVEL_ERROR,
+            "devredir_proc_cid_setattr: Length response error");
+        IoStatus = STATUS_INFO_LENGTH_MISMATCH;
+        setattr_done(irp, IoStatus);
+    }
     else
     {
+        xstream_rd_u32_le(s_in, response_longword);
         /* Read and validate any data we've got queued up */
         switch (irp->gen.setattr.state)
         {
             case E_SETATTR_GET_FH:
-                /* We've been sent the file ID */
-                xstream_rd_u32_le(s_in, irp->FileId);
+                /* DR_CREATE_RSP ([MS-RDPEFS 2.2.1.5.1 */
+                irp->FileId = response_longword;
                 break;
 
             case E_SETATTR_CHECK_BASIC:
+                /* DR_DRIVE_SET_INFORMATION_RSP ([MS-RDPEFS] 2.2.3.4.9 */
                 /* Returned length what we expected? */
-                xstream_rd_u32_le(s_in, Length);
-                if (Length != FILE_BASIC_INFORMATION_SIZE)
+                if (response_longword != FILE_BASIC_INFORMATION_SIZE)
                 {
-                    LOG_DEVEL(LOG_LEVEL_ERROR, "Expected FILE_BASIC_INFORMATION length"
+                    LOG_DEVEL(LOG_LEVEL_ERROR,
+                              "Expected FILE_BASIC_INFORMATION length"
                               "%d, got len=%d",
-                              FILE_BASIC_INFORMATION_SIZE, Length);
+                              FILE_BASIC_INFORMATION_SIZE, response_longword);
                 }
 
                 /* Clear the basic bits so we don't end up in here again */
@@ -2622,13 +2764,15 @@ devredir_proc_cid_setattr(IRP *irp,
                 break;
 
             case E_SETATTR_CHECK_EOF:
+                /* DR_DRIVE_SET_INFORMATION_RSP ([MS-RDPEFS] 2.2.3.4.9 */
                 /* Returned length what we expected? */
-                xstream_rd_u32_le(s_in, Length);
-                if (Length != FILE_END_OF_FILE_INFORMATION_SIZE)
+                if (response_longword != FILE_END_OF_FILE_INFORMATION_SIZE)
                 {
-                    LOG_DEVEL(LOG_LEVEL_ERROR, "Expected FILE_END_OF_FILE_INFORMATION length"
+                    LOG_DEVEL(LOG_LEVEL_ERROR,
+                              "Expected FILE_END_OF_FILE_INFORMATION length"
                               "%d, got len=%d",
-                              FILE_END_OF_FILE_INFORMATION_SIZE, Length);
+                              FILE_END_OF_FILE_INFORMATION_SIZE,
+                              response_longword);
                 }
 
                 /* Clear the size bits so we don't end up in here again */
@@ -2644,7 +2788,7 @@ devredir_proc_cid_setattr(IRP *irp,
         }
         else if (irp->gen.setattr.to_set & TO_SET_SIZE)
         {
-            issue_setattr_eof(irp);
+            issue_setattr_eof(irp, irp->gen.setattr.fattr.size);
             irp->gen.setattr.state = E_SETATTR_CHECK_EOF;
         }
         else

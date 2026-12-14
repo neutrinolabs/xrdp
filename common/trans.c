@@ -389,15 +389,27 @@ trans_check_wait_objs(struct trans *self)
                 return 1;
             }
 
+            read_so_far = self->in_s->end - self->in_s->data;
+            // CVE-2026-69164 - check a programming error, combined with a
+            // malicious endpoint hasn't resulted in a short header_size
+            // being accepted
+            if (read_so_far > self->header_size)
+            {
+                LOG(LOG_LEVEL_ERROR,
+                    "trans_check_wait_objs: read_so_far %u > header_size %u",
+                    read_so_far, self->header_size);
+                self->status = TRANS_STATUS_DOWN;
+                return 1;
+            }
+            to_read = self->header_size - read_so_far;
+
+            // Set flow control variables for read attempt
             cur_source = XRDP_SOURCE_NONE;
             if (self->si != 0)
             {
                 cur_source = self->si->cur_source;
                 self->si->cur_source = self->my_source;
             }
-            read_so_far = self->in_s->end - self->in_s->data;
-            to_read = self->header_size - read_so_far;
-
             if (to_read > 0)
             {
                 read_bytes = self->trans_recv(self, self->in_s->end, to_read);
@@ -471,7 +483,8 @@ trans_force_read_s(struct trans *self, struct stream *in_s, int size)
     int rcvd;
 
     if (self->status != TRANS_STATUS_UP ||
-            size < 0 || !s_check_rem_out(in_s, size))
+            size < 0 ||
+            size > in_s->size - (in_s->end - in_s->data))
     {
         return 1;
     }

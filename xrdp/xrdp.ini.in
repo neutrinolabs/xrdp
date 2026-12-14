@@ -2,8 +2,18 @@
 ; xrdp.ini file version number
 ini_version=1
 
-; fork a new process for each incoming connection
+; fork a new process for each incoming connection.
+; Only change this setting if you know what you are doing, as you
+; may compromise the safety of the system. See xrdp.ini(5) for details.
 fork=true
+
+; In forking mode, maximum number of spawned threads
+#max_threads=10
+
+; Optional modern pre-session UI (requires --enable-lvgl).
+; Legacy remains the default. See docs/lvgl.md for dependencies.
+ls_ui=legacy
+; ls_font_file=/usr/share/fonts/truetype/quicksand/Quicksand-Regular.ttf
 
 ; ports to listen on, number alone means listen on all interfaces
 ; 0.0.0.0 or :: if ipv6 is configured
@@ -32,10 +42,12 @@ port=3389
 #vmconnect=true
 
 ; Unprivileged User name and group to run the xrdp daemon.
-; It is HIGHLY RECOMMENDED you set these values. See the xrdp.ini(5)
-; manpage for more information on setting and checking these.
-#runtime_user=xrdp
-#runtime_group=xrdp
+; You will either  need to create this user and group, or change the
+; values to a suitable existing user and group.
+; See the xrdp.ini(5) manpage for more information on setting and
+; checking these.
+runtime_user=xrdp
+runtime_group=xrdp
 
 ; regulate if the listening socket use socket option tcp_nodelay
 ; no buffering will be performed in the TCP stack

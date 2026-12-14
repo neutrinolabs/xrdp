@@ -46,6 +46,11 @@
 #define MAX_PART_SIZE 0xFFFF
 #define PACKET_COMPR_TYPE_RDP8 0x04 /* MS-RDPEGFX 2.2.5.3 */
 
+// Sanity limit on the number of RDPGFX_CAPSET structures in a
+// RDPGFX_CAPS_ADVERTISE_PDU ([MS-RDPEGFX] 2.2.2.18. The document
+// itself suggests no limit
+#define MAX_CAPSSETCOUNT 1024
+
 /******************************************************************************/
 int
 xrdp_egfx_send_data(struct xrdp_egfx *egfx, const char *data, int bytes)
@@ -792,14 +797,14 @@ static int
 xrdp_egfx_process_capsadvertise(struct xrdp_egfx *egfx, struct stream *s)
 {
     int index;
-    int capsSetCount;
-    int caps_count;
+    int capsSetCount = 0;
+    int caps_count = 0;
     int version;
-    int capsDataLength;
+    uint32_t capsDataLength; // unsigned to avoid negative value injection
     int flags;
     char *holdp;
-    int *versions;
-    int *flagss;
+    int versions[MAX_CAPSSETCOUNT];
+    int flagss[MAX_CAPSSETCOUNT];
     int rv = 0;
 
     LOG(LOG_LEVEL_TRACE, "xrdp_egfx_process_capsadvertise:");
@@ -807,15 +812,11 @@ xrdp_egfx_process_capsadvertise(struct xrdp_egfx *egfx, struct stream *s)
     {
         return 0;
     }
-    in_uint16_le(s, capsSetCount);
-    if ((capsSetCount < 1) || (capsSetCount > 1024))
+    if (s_check_rem(s, 2))
     {
-        return 1;
+        in_uint16_le(s, capsSetCount);
     }
-    caps_count = 0;
-    versions = g_new(int, capsSetCount);
-    flagss = g_new(int, capsSetCount);
-    if (versions == NULL || flagss == NULL)
+    if ((capsSetCount < 1) || (capsSetCount > MAX_CAPSSETCOUNT))
     {
         rv = 1;
     }
@@ -851,8 +852,6 @@ xrdp_egfx_process_capsadvertise(struct xrdp_egfx *egfx, struct stream *s)
     {
         egfx->caps_advertise(egfx->user, caps_count, versions, flagss);
     }
-    g_free(versions);
-    g_free(flagss);
     return rv;
 }
 
@@ -871,22 +870,27 @@ xrdp_egfx_process(struct xrdp_egfx *egfx, struct stream *s)
     error = 0;
     while (s_check_rem(s, 8))
     {
-        holdp = s->p;
-        holdend = s->end;
+        // Read the RDPGFX_HEADER
         in_uint16_le(s, cmdId);
         in_uint16_le(s, flags);
         in_uint32_le(s, pduLength);
-        s->end = holdp + pduLength;
         LOG(LOG_LEVEL_TRACE, "xrdp_egfx_process: cmdId 0x%x flags %d"
             " pduLength %d", cmdId, flags, pduLength);
-        if (pduLength < 8)
+        // Correct the pduLength field for the size of the header,
+        // keeping the value +ve.
+        pduLength = (pduLength < 8) ? INT_MAX : pduLength - 8;
+
+        // Check the passed length is within the overall stream
+        if (!s_check_rem(s, pduLength))
         {
             return 1;
         }
-        if (!s_check_rem(s, pduLength - 8))
-        {
-            return 1;
-        }
+        // Save s->p and s>end for the next message, and temporarily
+        // restrict s->end to the end of this message.
+        holdp = s->p + pduLength;
+        holdend = s->end;
+        s->end = holdp;
+
         switch (cmdId)
         {
             case XR_RDPGFX_CMDID_FRAMEACKNOWLEDGE:
@@ -910,13 +914,15 @@ xrdp_egfx_process(struct xrdp_egfx *egfx, struct stream *s)
                     " unknown cmdId 0x%x", cmdId);
                 break;
         }
+        // Move the stream past the processed message
+        s->p = holdp;
+        s->end = holdend;
+
         if (error != 0)
         {
             LOG(LOG_LEVEL_DEBUG, "xrdp_egfx_process: error %d", error);
-            return error;
+            break;
         }
-        s->p = holdp + pduLength;
-        s->end = holdend;
     }
     return error;
 }
@@ -936,6 +942,8 @@ xrdp_egfx_open_response(struct xrdp_process *id, int chan_id,
 static int
 xrdp_egfx_close_response(struct xrdp_process *id, int chan_id)
 {
+    UNUSED_VAR(id);
+    UNUSED_VAR(chan_id);
     LOG(LOG_LEVEL_TRACE, "xrdp_egfx_close_response:");
     return 0;
 }
@@ -943,34 +951,8 @@ xrdp_egfx_close_response(struct xrdp_process *id, int chan_id)
 /******************************************************************************/
 /* from client */
 static int
-xrdp_egfx_data_first(struct xrdp_process *id, int chan_id,
-                     char *data, int bytes, int total_bytes)
+xrdp_egfx_data(struct xrdp_process *id, int chan_id, struct stream *s)
 {
-    struct xrdp_egfx *egfx;
-
-    LOG(LOG_LEVEL_TRACE, "xrdp_egfx_data_first: bytes %d"
-        " total_bytes %d", bytes, total_bytes);
-    egfx = id->wm->mm->egfx;
-    if (egfx->s != NULL)
-    {
-        LOG(LOG_LEVEL_ERROR, "DYNVC_DATA_FIRST PDU received while"
-            " another stream is active on channel %d", chan_id);
-        return 1;
-    }
-    make_stream(egfx->s);
-    // Caller has checked total_bytes is >= 0  and bytes is < total_bytes
-    init_stream(egfx->s, total_bytes);
-    out_uint8a(egfx->s, data, bytes);
-    return 0;
-}
-
-/******************************************************************************/
-/* from client */
-static int
-xrdp_egfx_data(struct xrdp_process *id, int chan_id, char *data, int bytes)
-{
-    int error;
-    struct stream ls;
     struct xrdp_wm *wm;
     struct xrdp_mm *mm;
     struct xrdp_egfx *egfx;
@@ -1000,32 +982,7 @@ xrdp_egfx_data(struct xrdp_process *id, int chan_id, char *data, int bytes)
         return 0;
     }
 
-    if (egfx->s == NULL)
-    {
-        g_memset(&ls, 0, sizeof(ls));
-        ls.data = data;
-        ls.size = bytes;
-        ls.p = data;
-        ls.end = data + bytes;
-        return xrdp_egfx_process(egfx, &ls);
-    }
-    if (!s_check_rem_out(egfx->s, bytes))
-    {
-        LOG(LOG_LEVEL_ERROR, "DYNVC_DATA PDU data overflow on channel %d",
-            chan_id);
-        return 1;
-    }
-    out_uint8a(egfx->s, data, bytes);
-    if (!s_check_rem_out(egfx->s, 1))
-    {
-        s_mark_end(egfx->s);
-        egfx->s->p = egfx->s->data;
-        error = xrdp_egfx_process(egfx, egfx->s);
-        free_stream(egfx->s);
-        egfx->s = NULL;
-        return error;
-    }
-    return 0;
+    return xrdp_egfx_process(egfx, s);
 }
 
 /******************************************************************************/
@@ -1046,7 +1003,7 @@ xrdp_egfx_create(struct xrdp_mm *mm, struct xrdp_egfx **egfx)
     }
     procs.open_response = xrdp_egfx_open_response;
     procs.close_response = xrdp_egfx_close_response;
-    procs.data_first = xrdp_egfx_data_first;
+    procs.data_first = NULL; // Defragging handled elsewhere
     procs.data = xrdp_egfx_data;
     process = mm->wm->pro_layer;
     error = libxrdp_drdynvc_open(process->session,

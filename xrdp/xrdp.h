@@ -47,6 +47,10 @@
 #endif
 
 /* xrdp.c */
+
+/* Flags for xrdp_drop_privileges() */
+#define XDP_CHECK_ONLY (1<<0)
+
 long
 g_xrdp_sync(long (*sync_func)(long param1, long param2), long sync_param1,
             long sync_param2);
@@ -84,6 +88,9 @@ tbus
 g_get_sync_event(void);
 void
 g_process_waiting_function(void);
+int
+xrdp_drop_privileges(const struct xrdp_startup_params *startup_params,
+                     int flags);
 
 /* xrdp_cache.c */
 struct xrdp_cache *
@@ -293,6 +300,7 @@ xrdp_bitmap_get_screen_clip(struct xrdp_bitmap *self,
                             int *dx, int *dy);
 
 /* xrdp_bitmap_load.c */
+#define XRDP_BITMAP_BACKGROUND_TRANSPARENT (-1)
 /**
  * Loads a bitmap from a file and (optionally) transforms it
  *
@@ -308,6 +316,8 @@ xrdp_bitmap_get_screen_clip(struct xrdp_bitmap *self,
  * The background color is only used if the specified image contains
  * an alpha layer. It is in HCOLOR format, and the bpp must correspond to
  * the bpp used to create 'self'.
+ * XRDP_BITMAP_BACKGROUND_TRANSPARENT preserves straight alpha in a 32-bpp
+ * bitmap instead of blending. Images without alpha are made opaque.
  *
  * After a successful call, the bitmap is resized to the image file size.
  *

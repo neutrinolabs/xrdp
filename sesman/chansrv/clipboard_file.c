@@ -610,8 +610,7 @@ clipboard_request_file_data(int stream_id, int lindex, int offset,
 /*****************************************************************************/
 /* client is asking from info about a file */
 int
-clipboard_process_file_request(struct stream *s, int clip_msg_status,
-                               int clip_msg_len)
+clipboard_process_file_request(struct stream *s, int clip_msg_status)
 {
     int streamId;
     int lindex;
@@ -621,14 +620,21 @@ clipboard_process_file_request(struct stream *s, int clip_msg_status,
     //int clipDataId;
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_process_file_request:");
-    LOG_DEVEL_HEXDUMP(LOG_LEVEL_TRACE, "", s->p, clip_msg_len);
+    LOG_DEVEL_HEXDUMP(LOG_LEVEL_TRACE, "", s->p, s_rem(s));
+    if (!s_check_rem_and_log(s, 24, "Processing CLIPRDR_FILECONTENTS_REQUEST"))
+    {
+        return 1;
+    }
     in_uint32_le(s, streamId);
     in_uint32_le(s, lindex);
     in_uint32_le(s, dwFlags);
     in_uint32_le(s, nPositionLow);
     in_uint8s(s, 4); /* nPositionHigh */
     in_uint32_le(s, cbRequested);
-    //in_uint32_le(s, clipDataId); /* options, used when locking */
+    //if (s_check_rem(s, 4))
+    //{
+    //    in_uint32_le(s, clipDataId); /* options, used when locking */
+    //}
     if (dwFlags & CB_FILECONTENTS_SIZE)
     {
         clipboard_send_file_size(streamId, lindex);
@@ -644,32 +650,39 @@ clipboard_process_file_request(struct stream *s, int clip_msg_status,
 /* server requested info about the file and this is the response
    it's either the file size or file data */
 int
-clipboard_process_file_response(struct stream *s, int clip_msg_status,
-                                int clip_msg_len)
+clipboard_process_file_response(struct stream *s, int clip_msg_status)
 {
     int streamId;
-    int file_size;
+    int request_type = g_file_request_sent_type;
+    g_file_request_sent_type = 0;
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_process_file_response:");
-    if (g_file_request_sent_type == CB_FILECONTENTS_SIZE)
+    if (!s_check_rem_and_log(s, 4, "Reading CLIPRDR_FILECONTENTS_RESPONSE"))
     {
-        g_file_request_sent_type = 0;
-        in_uint32_le(s, streamId);
+        return 1;
+    }
+    in_uint32_le(s, streamId);
+    if (request_type == CB_FILECONTENTS_SIZE)
+    {
+        int file_size;
+        if (!s_check_rem_and_log(s, 4,
+                                 "Reading CLIPRDR_FILECONTENTS_RESPONSE"
+                                 "(FILECONTENTS_SIZE)"))
+        {
+            return 1;
+        }
         in_uint32_le(s, file_size);
         LOG_DEVEL(LOG_LEVEL_DEBUG, "clipboard_process_file_response: streamId %d "
                   "file_size %d", streamId, file_size);
         xfuse_file_contents_size(streamId, file_size);
     }
-    else if (g_file_request_sent_type == CB_FILECONTENTS_RANGE)
+    else if (request_type == CB_FILECONTENTS_RANGE)
     {
-        g_file_request_sent_type = 0;
-        in_uint32_le(s, streamId);
-        xfuse_file_contents_range(streamId, s->p, clip_msg_len - 4);
+        xfuse_file_contents_range(streamId, s->p, s_rem(s));
     }
     else
     {
         LOG_DEVEL(LOG_LEVEL_ERROR, "clipboard_process_file_response: error");
-        g_file_request_sent_type = 0;
     }
     return 0;
 }

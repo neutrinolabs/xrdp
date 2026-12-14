@@ -185,6 +185,26 @@ START_TEST(test_list__split_string_into_list)
 }
 END_TEST
 
+START_TEST(test_list__list_erase_strings)
+{
+    struct list *l = split_string_into_list("The fat cat sat on my hat.", ' ');
+
+    ck_assert_int_eq(l->count, 7);
+    list_erase_strings(l);
+    ck_assert_int_eq(l->count, 7);
+
+    ck_assert_str_eq((const char *)l->items[0], "");
+    ck_assert_str_eq((const char *)l->items[1], "");
+    ck_assert_str_eq((const char *)l->items[2], "");
+    ck_assert_str_eq((const char *)l->items[3], "");
+    ck_assert_str_eq((const char *)l->items[4], "");
+    ck_assert_str_eq((const char *)l->items[5], "");
+    ck_assert_str_eq((const char *)l->items[6], "");
+
+    list_delete(l);
+}
+END_TEST
+
 /******************************************************************************/
 Suite *
 make_suite_test_list(void)
@@ -202,6 +222,7 @@ make_suite_test_list(void)
     tcase_add_test(tc_simple, test_list__simple_strdup_multi);
     tcase_add_test(tc_simple, test_list__append_fragment);
     tcase_add_test(tc_simple, test_list__split_string_into_list);
+    tcase_add_test(tc_simple, test_list__list_erase_strings);
 
     return s;
 }

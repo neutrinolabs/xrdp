@@ -287,7 +287,11 @@ common_pam_login(struct auth_info *auth_info,
 
     if (authentication_required)
     {
-        perror = pam_authenticate(auth_info->ph, 0);
+        /* Like OpenSSH's default PermitEmptyPasswords=no: never let a
+         * module (e.g. pam_unix 'nullok', Linux-PAM or OpenPAM) accept an
+         * account whose stored password field is empty, whatever the
+         * client typed. */
+        perror = pam_authenticate(auth_info->ph, PAM_DISALLOW_NULL_AUTHTOK);
 
         if (perror != PAM_SUCCESS)
         {
@@ -392,6 +396,39 @@ auth_uds(const char *user, enum scp_login_status *errorcode)
     }
 
     return auth_info;
+}
+
+/******************************************************************************/
+int
+auth_put_env(struct auth_info *auth_info, const char *name,
+             const char *value)
+{
+    int rv = 1;
+    unsigned int len = g_strlen(name) + 1 + g_strlen(value) + 1;
+    char *name_value = (char *)g_malloc(len, 0);
+
+    if (name_value == NULL)
+    {
+        LOG(LOG_LEVEL_ERROR, "Out of memory setting %s", name);
+    }
+    else
+    {
+        g_snprintf(name_value, len, "%s=%s", name, value);
+        /* pam_putenv() copies the string */
+        int error = pam_putenv(auth_info->ph, name_value);
+        if (error != PAM_SUCCESS)
+        {
+            LOG(LOG_LEVEL_ERROR, "pam_putenv(%s) failed: %s", name,
+                pam_strerror(auth_info->ph, error));
+        }
+        else
+        {
+            rv = 0;
+        }
+        g_free(name_value);
+    }
+
+    return rv;
 }
 
 /******************************************************************************/

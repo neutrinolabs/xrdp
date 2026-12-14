@@ -50,6 +50,7 @@ struct list16;
 /* lib */
 struct xrdp_mod
 {
+    /* Module info */
     int size; /* size of this struct */
     int version; /* internal version */
     /* client functions */
@@ -129,6 +130,10 @@ struct xrdp_mod
     int (*server_chansrv_in_use)(struct xrdp_mod *v);
     void (*server_init_xkb_layout)(struct xrdp_mod *v,
                                    struct xrdp_client_info *client_info);
+    // Tells the server to start the resize queue.
+    // This is called from mod_connect(), or later if the backend needs
+    // to do some work before allowing resizes
+    void (*server_start_resize_queue)(struct xrdp_mod *v);
     /* off screen bitmaps */
     int (*server_create_os_surface)(struct xrdp_mod *v, int rdpindex,
                                     int width, int height);
@@ -199,7 +204,7 @@ struct xrdp_mod
                            char *data, int data_bytes);
     int (*server_set_pointer_system)(struct xrdp_mod *v, int pointer_type);
     int (*server_set_pointer_position)(struct xrdp_mod *v, int x, int y);
-    tintptr server_dumby[100 - 53]; /* align, 100 minus the number of server
+    tintptr server_dumby[100 - 54]; /* align, 100 minus the number of server
                                      functions above */
     /* common */
     tintptr handle; /* pointer to self as int */
@@ -271,8 +276,8 @@ struct xrdp_pointer_item
     int x; /* hotspot */
     int y;
     int pad0;
-    char data[96 * 96 * 4];
-    char mask[96 * 96 / 8];
+    char data[XRDP_MAX_POINTER_WIDTH * XRDP_MAX_POINTER_HEIGHT * 4];
+    char mask[XRDP_MAX_POINTER_WIDTH * XRDP_MAX_POINTER_HEIGHT / 8];
     int bpp;
     int width;
     int height;
@@ -430,8 +435,10 @@ struct xrdp_mm
     struct guid guid; /* GUID for the session, or all zeros  */
     int code; /* 0=Xvnc session, 20=xorg driver mode */
     struct xrdp_encoder *encoder;
-    int cs2xr_cid_map[256];
-    int xr2cr_cid_map[256];
+    // Maps a chansrv channel ID to a client channel ID
+    uint32_t cs2xr_cid_map[DRDYNVC_CHANNEL_COUNT];
+    // Maps a client channel ID to a chansrv channel ID
+    uint32_t xr2cr_cid_map[DRDYNVC_CHANNEL_COUNT];
     int dynamic_monitor_chanid;
     struct xrdp_egfx *egfx;
     int egfx_up;
@@ -527,6 +534,8 @@ struct xrdp_wm
     struct xrdp_cache *cache;
     int palette[256];
     struct xrdp_bitmap *login_window;
+    struct xrdp_login_lvgl *login_ui;
+    int login_ui_failed;
     /* generic colors */
     int black;
     int grey;
@@ -753,6 +762,7 @@ struct xrdp_startup_params
     int help;
     int version;
     int fork;
+    unsigned int max_threads;
     int dump_config;
     int license;
     int tcp_send_buffer_bytes;
@@ -836,6 +846,8 @@ struct xrdp_cfg_globals
     int  background;
 
     /* login screen */
+    int ls_ui;                  /* 0 = legacy, 1 = LVGL */
+    char ls_font_file[256];
     unsigned int  default_dpi;   /* Default DPI to use if nothing from client */
     char fv1_select[256];        /* Selection string for fv1 font */
     int  ls_top_window_bg_color; /* top level window background color */

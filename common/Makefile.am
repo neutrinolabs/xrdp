@@ -49,6 +49,10 @@ libcommon_la_SOURCES = \
   base64.c \
   channel_defs.h \
   defines.h \
+  dechunker.c \
+  dechunker.h \
+  explicit_bzero.c \
+  explicit_bzero.h \
   fifo.c \
   fifo.h \
   file.c \

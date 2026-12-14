@@ -26,6 +26,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 
+#include "explicit_bzero.h"
 #include "libipm.h"
 #include "libipm_private.h"
 #include "libipm_facilities.h"
@@ -69,7 +70,7 @@ log_append_error(struct trans *trans, const char *format, ...)
     {
         va_list ap;
 
-        va_start(ap, format);
+        va_start(ap, format); // coverity[UNINIT:FALSE]
         vsnprintf(&buff[len], sizeof(buff) - len, format, ap);
         va_end(ap);
     }
@@ -507,7 +508,7 @@ libipm_msg_out_init(struct trans *trans, unsigned short msgno,
 
         init_output_buffer(trans, msgno);
 
-        va_start(argptr, format);
+        va_start(argptr, format); // coverity[UNINIT:FALSE]
         rv = libipm_msg_out_appendv(trans, format, &argptr);
         va_end(argptr);
     }
@@ -531,7 +532,7 @@ libipm_msg_out_append(struct trans *trans, const char *format, ...)
     {
         va_list argptr;
 
-        va_start(argptr, format);
+        va_start(argptr, format); // coverity[UNINIT:FALSE]
         rv = libipm_msg_out_appendv(trans, format, &argptr);
         va_end(argptr);
     }
@@ -584,7 +585,7 @@ libipm_msg_out_simple_send(struct trans *trans, unsigned short msgno,
     {
         va_list argptr;
 
-        va_start(argptr, format);
+        va_start(argptr, format); // coverity[UNINIT:FALSE]
         init_output_buffer(trans, msgno);
 
         rv = libipm_msg_out_appendv(trans, format, &argptr);
@@ -610,6 +611,6 @@ libipm_msg_out_erase(struct trans *trans)
     struct stream *s = trans->out_s;
     if (s->size > 0 && s->data != 0)
     {
-        g_memset(s->data, '\0', s->p - s->data);
+        explicit_bzero(s->data, s->p - s->data);
     }
 }
