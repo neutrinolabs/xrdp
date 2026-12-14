@@ -1,13 +1,9 @@
 name: mstsc smoke test
 on:
   push:
-    branches-ignore:
-      - "gh-pages"
-    tags-ignore:
-      - "v0.[0-8]**"
-  pull_request:
-    branches-ignore:
-      - "gh-pages"
+    branches:
+      - devel
+      - v0.10
   workflow_dispatch:
 
 jobs:
@@ -26,26 +22,12 @@ jobs:
         with:
           distribution: Ubuntu-24.04
           wsl-version: 2
-          additional-packages:
-            autoconf
-            automake
-            libtool
-            make
-            gcc
-            nasm
-            pkg-config
-            git
-            openssl
-            libpam0g-dev
-            libssl-dev
-            libx11-dev
-            libxrandr-dev
-            libxfixes-dev
-            libxkbfile-dev
-            xserver-xorg-core
-            xserver-xorg-dev
-            xterm
-            x11-xserver-utils
+      - name: Install build dependencies in WSL
+        shell: wsl-bash {0}
+        run: sh scripts/install_xrdp_build_dependencies_with_apt.sh xorgxrdp amd64
+        env:
+          DEBIAN_FRONTEND: noninteractive
+          WSLENV: DEBIAN_FRONTEND
       - name: Build and configure xrdp and xorgxrdp in WSL
         shell: wsl-bash {0}
         run: sh scripts/mstsc_smoke/setup_xrdp.sh "$PWD" 3390 "$XORGXRDP_REF"
