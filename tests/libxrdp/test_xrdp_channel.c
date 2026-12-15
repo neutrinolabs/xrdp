@@ -23,6 +23,7 @@
 #include "libxrdp.h"
 #include "os_calls.h"
 #include "list.h"
+#include "string_calls.h"
 
 #include "test_libxrdp.h"
 
