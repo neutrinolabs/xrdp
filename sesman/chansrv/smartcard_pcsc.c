@@ -492,20 +492,33 @@ scard_function_establish_context_return(void *user_data,
     g_memset(context, 0, 16);
     if (status == 0)
     {
-        in_uint8s(in_s, 28);
-        in_uint32_le(in_s, context_bytes);
-        if (context_bytes > 16)
+        if (!s_check_rem_and_log(in_s, 32,
+                                 "scard_function_establish_context_return:"))
         {
-            LOG(LOG_LEVEL_ERROR, "scard_function_establish_context_return: opps "
-                "context_bytes %d", context_bytes);
-            LOG_DEVEL_HEXDUMP(LOG_LEVEL_TRACE, "", in_s->p, context_bytes);
-            return 1;
+            status = SCARD_F_INTERNAL_ERROR;
         }
-        in_uint8a(in_s, context, context_bytes);
-        lcontext = uds_client_add_context(uds_client, context, context_bytes);
-        app_context = lcontext->app_context;
-        LOG_DEVEL(LOG_LEVEL_DEBUG, "scard_function_establish_context_return: "
-                  "app_context %d", app_context);
+        else
+        {
+            in_uint8s(in_s, 28);
+            in_uint32_le(in_s, context_bytes);
+            if (context_bytes < 0 || context_bytes > (int)sizeof(context) ||
+                    !s_check_rem(in_s, context_bytes))
+            {
+                LOG(LOG_LEVEL_ERROR, "scard_function_establish_context_return: "
+                    "bad context_bytes %d", context_bytes);
+                status = SCARD_F_INTERNAL_ERROR;
+            }
+            else
+            {
+                in_uint8a(in_s, context, context_bytes);
+                lcontext = uds_client_add_context(uds_client, context,
+                                                  context_bytes);
+                app_context = lcontext->app_context;
+                LOG_DEVEL(LOG_LEVEL_DEBUG,
+                          "scard_function_establish_context_return: "
+                          "app_context %d", app_context);
+            }
+        }
     }
     out_s = trans_get_out_s(con, 8192);
     if (out_s == NULL)
@@ -759,17 +772,31 @@ scard_function_list_readers_return(void *user_data,
     llen = 0;
     if (status == 0)
     {
-        // Skip [C706] PDU Header
-        in_uint8s(in_s, 16);
-        // Move to length of multistring in bytes
-        in_uint8s(in_s, 12);
-
-        in_uint32_le(in_s, llen);
-        if (cchReaders > 0)
+        if (!s_check_rem_and_log(in_s, 32,
+                                 "scard_function_list_readers_return:"))
         {
-            // Convert the wide multistring to a UTF-8 multistring
+            status = SCARD_F_INTERNAL_ERROR;
+        }
+        else
+        {
+            // Skip [C706] PDU Header
+            in_uint8s(in_s, 16);
+            // Move to length of multistring in bytes
+            in_uint8s(in_s, 12);
+
+            in_uint32_le(in_s, llen);
+        }
+        if (status == 0 && cchReaders > 0)
+        {
+            // Convert the wide multistring to a UTF-8 multistring,
+            // without reading past the end of the stream
             unsigned int u8len;
-            u8len = in_utf16_le_fixed_as_utf8_length(in_s, len / 2);
+            unsigned int wchars = (len < 0) ? 0 : (unsigned int)len / 2;
+            if (wchars > (unsigned int)s_rem(in_s) / 2)
+            {
+                wchars = (unsigned int)s_rem(in_s) / 2;
+            }
+            u8len = in_utf16_le_fixed_as_utf8_length(in_s, wchars);
             msz_readers = (char *)malloc(u8len);
             if (msz_readers == NULL)
             {
@@ -779,7 +806,7 @@ scard_function_list_readers_return(void *user_data,
             }
             else
             {
-                in_utf16_le_fixed_as_utf8(in_s, len / 2, msz_readers, u8len);
+                in_utf16_le_fixed_as_utf8(in_s, wchars, msz_readers, u8len);
                 readers = count_multistring_elements(msz_readers, u8len);
             }
         }
@@ -793,6 +820,15 @@ scard_function_list_readers_return(void *user_data,
     else
     {
         s_push_layer(out_s, iso_hdr, 8);
+        /* llen, readers, 100 bytes per reader and status */
+        if (!s_check_rem_out(out_s, 12 + (size_t)readers * 100))
+        {
+            LOG(LOG_LEVEL_ERROR, "scard_function_list_readers_return: "
+                "too many readers %d", readers);
+            llen = 0;
+            readers = 0;
+            status = SCARD_E_INSUFFICIENT_BUFFER;
+        }
         out_uint32_le(out_s, llen);
         out_uint32_le(out_s, readers);
         {
@@ -894,21 +930,46 @@ scard_function_connect_return(void *user_data,
     hCard = 0;
     if (status == 0)
     {
-        in_uint8s(in_s, 36);
-        in_uint32_le(in_s, dwActiveProtocol);
-        if (len > 40)
+        if (!s_check_rem_and_log(in_s, 40, "scard_function_connect_return:"))
         {
-            in_uint32_le(in_s, card_bytes);
-            in_uint8p(in_s, card, card_bytes);
-            lcard = context_add_card(uds_client, uds_client->connect_context,
-                                     card, card_bytes);
-            hCard = lcard->app_card;
-            LOG_DEVEL(LOG_LEVEL_DEBUG, "  hCard %d dwActiveProtocol %d", hCard,
-                      dwActiveProtocol);
+            status = SCARD_F_INTERNAL_ERROR;
         }
         else
         {
-            status = 0x8010000F; /* SCARD_E_PROTO_MISMATCH */
+            in_uint8s(in_s, 36);
+            in_uint32_le(in_s, dwActiveProtocol);
+            if (len <= 40)
+            {
+                status = 0x8010000F; /* SCARD_E_PROTO_MISMATCH */
+            }
+            else if (!s_check_rem_and_log(in_s, 4,
+                                          "scard_function_connect_return:"))
+            {
+                dwActiveProtocol = 0;
+                status = SCARD_F_INTERNAL_ERROR;
+            }
+            else
+            {
+                in_uint32_le(in_s, card_bytes);
+                if (card_bytes < 0 || card_bytes > (int)sizeof(lcard->card) ||
+                        !s_check_rem(in_s, card_bytes))
+                {
+                    LOG(LOG_LEVEL_ERROR, "scard_function_connect_return: "
+                        "bad card_bytes %d", card_bytes);
+                    dwActiveProtocol = 0;
+                    status = SCARD_F_INTERNAL_ERROR;
+                }
+                else
+                {
+                    in_uint8p(in_s, card, card_bytes);
+                    lcard = context_add_card(uds_client,
+                                             uds_client->connect_context,
+                                             card, card_bytes);
+                    hCard = lcard->app_card;
+                    LOG_DEVEL(LOG_LEVEL_DEBUG, "  hCard %d dwActiveProtocol %d",
+                              hCard, dwActiveProtocol);
+                }
+            }
         }
     }
     out_s = trans_get_out_s(con, 8192);
@@ -1219,6 +1280,78 @@ scard_process_transmit(struct trans *con, struct stream *in_s)
 }
 
 /*****************************************************************************/
+/**
+ * Parses the reply to a transmit request
+ *
+ * @param in_s Stream positioned at the start of the output buffer
+ * @param[in,out] recv_ior Receive PCI, updated if one is present
+ * @param[out] cbRecvLength Length of received data
+ * @param[out] recvBuf Received data, pointing into in_s
+ * @return 0 for success, or non-zero if the reply is malformed
+ */
+static int
+scard_parse_transmit_return(struct stream *in_s,
+                            struct xrdp_scard_io_request *recv_ior,
+                            int *cbRecvLength, char **recvBuf)
+{
+    int val;
+
+    if (!s_check_rem_and_log(in_s, 24, "scard_function_transmit_return:"))
+    {
+        return 1;
+    }
+    in_uint8s(in_s, 20);
+    in_uint32_le(in_s, val);
+    if (val != 0)
+    {
+        /* pioRecvPci */
+        if (!s_check_rem_and_log(in_s, 20, "scard_function_transmit_return:"))
+        {
+            return 1;
+        }
+        in_uint8s(in_s, 8);
+        in_uint32_le(in_s, recv_ior->dwProtocol);
+        in_uint32_le(in_s, recv_ior->cbPciLength);
+        recv_ior->cbPciLength += 8;
+        in_uint32_le(in_s, recv_ior->extra_bytes);
+        if (recv_ior->extra_bytes < 0 ||
+                !s_check_rem(in_s, recv_ior->extra_bytes))
+        {
+            LOG(LOG_LEVEL_ERROR, "scard_function_transmit_return: "
+                "bad extra_bytes %d", recv_ior->extra_bytes);
+            return 1;
+        }
+        if (recv_ior->extra_bytes > 0)
+        {
+            in_uint8p(in_s, recv_ior->extra_data, recv_ior->extra_bytes);
+        }
+    }
+
+    if (!s_check_rem_and_log(in_s, 8, "scard_function_transmit_return:"))
+    {
+        return 1;
+    }
+    in_uint8s(in_s, 4);
+    in_uint32_le(in_s, val);
+    if (val != 0)
+    {
+        if (!s_check_rem_and_log(in_s, 4, "scard_function_transmit_return:"))
+        {
+            return 1;
+        }
+        in_uint32_le(in_s, *cbRecvLength);
+        if (*cbRecvLength < 0 || !s_check_rem(in_s, *cbRecvLength))
+        {
+            LOG(LOG_LEVEL_ERROR, "scard_function_transmit_return: "
+                "bad cbRecvLength %d", *cbRecvLength);
+            return 1;
+        }
+        in_uint8p(in_s, *recvBuf, *cbRecvLength);
+    }
+    return 0;
+}
+
+/*****************************************************************************/
 /* returns error */
 int
 scard_function_transmit_return(void *user_data,
@@ -1227,7 +1360,7 @@ scard_function_transmit_return(void *user_data,
 {
     struct stream *out_s;
     int bytes;
-    int val;
+    int maxRecvLength;
     int cbRecvLength;
     char *recvBuf;
     struct xrdp_scard_io_request recv_ior;
@@ -1239,6 +1372,7 @@ scard_function_transmit_return(void *user_data,
     LOG_DEVEL(LOG_LEVEL_DEBUG, "  status 0x%8.8x", status);
     pcscTransmit = (struct pcsc_transmit *) user_data;
     recv_ior = pcscTransmit->recv_ior;
+    maxRecvLength = pcscTransmit->cbRecvLength;
     uds_client = (struct pcsc_uds_client *)
                  get_uds_client_by_id(pcscTransmit->uds_client_id);
     g_free(pcscTransmit);
@@ -1254,30 +1388,21 @@ scard_function_transmit_return(void *user_data,
     recvBuf = 0;
     if (status == 0)
     {
-        in_uint8s(in_s, 20);
-        in_uint32_le(in_s, val);
-        if (val != 0)
+        if (scard_parse_transmit_return(in_s, &recv_ior,
+                                        &cbRecvLength, &recvBuf) != 0)
         {
-            /* pioRecvPci */
-            in_uint8s(in_s, 8);
-            in_uint32_le(in_s, recv_ior.dwProtocol);
-            in_uint32_le(in_s, recv_ior.cbPciLength);
-            recv_ior.cbPciLength += 8;
-            in_uint32_le(in_s, recv_ior.extra_bytes);
-            if (recv_ior.extra_bytes > 0)
-            {
-                in_uint8p(in_s, recv_ior.extra_data, recv_ior.extra_bytes);
-            }
+            recv_ior.extra_bytes = 0;
+            cbRecvLength = 0;
+            status = SCARD_F_INTERNAL_ERROR;
         }
-
-        in_uint8s(in_s, 4);
-        in_uint32_le(in_s, val);
-        if (val != 0)
+        else if (cbRecvLength > maxRecvLength)
         {
-            in_uint32_le(in_s, cbRecvLength);
-            in_uint8p(in_s, recvBuf, cbRecvLength);
+            LOG(LOG_LEVEL_ERROR, "scard_function_transmit_return: "
+                "cbRecvLength %d is more than the %d requested",
+                cbRecvLength, maxRecvLength);
+            cbRecvLength = 0;
+            status = SCARD_E_INSUFFICIENT_BUFFER;
         }
-
     }
     LOG_DEVEL(LOG_LEVEL_DEBUG, "scard_function_transmit_return: cbRecvLength %d", cbRecvLength);
     out_s = trans_get_out_s(con, 8192);
@@ -1286,12 +1411,30 @@ scard_function_transmit_return(void *user_data,
         return 1;
     }
     s_push_layer(out_s, iso_hdr, 8);
+    /* dwProtocol, cbPciLength, extra_bytes, cbRecvLength and status */
+    if (recv_ior.extra_bytes < 0 ||
+            !s_check_rem_out(out_s, 20 + (size_t)recv_ior.extra_bytes +
+                             (size_t)cbRecvLength))
+    {
+        LOG(LOG_LEVEL_ERROR, "scard_function_transmit_return: "
+            "reply too big, extra_bytes %d cbRecvLength %d",
+            recv_ior.extra_bytes, cbRecvLength);
+        recv_ior.extra_bytes = 0;
+        cbRecvLength = 0;
+        status = SCARD_E_INSUFFICIENT_BUFFER;
+    }
     out_uint32_le(out_s, recv_ior.dwProtocol);
     out_uint32_le(out_s, recv_ior.cbPciLength);
     out_uint32_le(out_s, recv_ior.extra_bytes);
-    out_uint8a(out_s, recv_ior.extra_data, recv_ior.extra_bytes);
+    if (recv_ior.extra_bytes > 0)
+    {
+        out_uint8a(out_s, recv_ior.extra_data, recv_ior.extra_bytes);
+    }
     out_uint32_le(out_s, cbRecvLength);
-    out_uint8a(out_s, recvBuf, cbRecvLength);
+    if (cbRecvLength > 0)
+    {
+        out_uint8a(out_s, recvBuf, cbRecvLength);
+    }
     out_uint32_le(out_s, status); /* SCARD_S_SUCCESS status */
     s_mark_end(out_s);
     bytes = (int) (out_s->end - out_s->data);
@@ -1374,9 +1517,26 @@ scard_function_control_return(void *user_data,
     recvBuf = 0;
     if (status == 0)
     {
-        in_uint8s(in_s, 28);
-        in_uint32_le(in_s, cbRecvLength);
-        in_uint8p(in_s, recvBuf, cbRecvLength);
+        if (!s_check_rem_and_log(in_s, 32, "scard_function_control_return:"))
+        {
+            status = SCARD_F_INTERNAL_ERROR;
+        }
+        else
+        {
+            in_uint8s(in_s, 28);
+            in_uint32_le(in_s, cbRecvLength);
+            if (cbRecvLength < 0 || !s_check_rem(in_s, cbRecvLength))
+            {
+                LOG(LOG_LEVEL_ERROR, "scard_function_control_return: "
+                    "bad cbRecvLength %d", cbRecvLength);
+                cbRecvLength = 0;
+                status = SCARD_F_INTERNAL_ERROR;
+            }
+            else
+            {
+                in_uint8p(in_s, recvBuf, cbRecvLength);
+            }
+        }
     }
     LOG_DEVEL(LOG_LEVEL_DEBUG, "scard_function_control_return: cbRecvLength %d", cbRecvLength);
     out_s = trans_get_out_s(con, 8192);
@@ -1385,8 +1545,19 @@ scard_function_control_return(void *user_data,
         return 1;
     }
     s_push_layer(out_s, iso_hdr, 8);
+    /* cbRecvLength and status */
+    if (!s_check_rem_out(out_s, 8 + (size_t)cbRecvLength))
+    {
+        LOG(LOG_LEVEL_ERROR, "scard_function_control_return: "
+            "reply too big, cbRecvLength %d", cbRecvLength);
+        cbRecvLength = 0;
+        status = SCARD_E_INSUFFICIENT_BUFFER;
+    }
     out_uint32_le(out_s, cbRecvLength);
-    out_uint8a(out_s, recvBuf, cbRecvLength);
+    if (cbRecvLength > 0)
+    {
+        out_uint8a(out_s, recvBuf, cbRecvLength);
+    }
     out_uint32_le(out_s, status); /* SCARD_S_SUCCESS status */
     s_mark_end(out_s);
     bytes = (int) (out_s->end - out_s->data);
@@ -1542,28 +1713,52 @@ scard_function_status_return(void *user_data,
     lreader_name[0] = 0;
     if (status == 0)
     {
-        in_uint8s(in_s, 16); // Skip [C706] PDU Header
-        in_uint8s(in_s, 4);  // ReturnCode
-        in_uint32_le(in_s, dwReaderLen);
-        in_uint8s(in_s, 4); // Referent Identifier
-        in_uint32_le(in_s, dwState);
-        dwState = g_ms2pc[dwState % 6];
-        in_uint32_le(in_s, dwProtocol);
-        in_uint8a(in_s, attr, 32);
-        in_uint32_le(in_s, dwAtrLen);
-
-        // Length of multistring and multistring data
-        if (dwReaderLen <= 0)
+        if (!s_check_rem_and_log(in_s, 72, "scard_function_status_return:"))
         {
-            lreader_name[0] = '\0';
+            status = SCARD_F_INTERNAL_ERROR;
         }
         else
         {
-            in_uint8s(in_s, 4);  // Skip length of msz in bytes
+            in_uint8s(in_s, 16); // Skip [C706] PDU Header
+            in_uint8s(in_s, 4);  // ReturnCode
+            in_uint32_le(in_s, dwReaderLen);
+            in_uint8s(in_s, 4); // Referent Identifier
+            in_uint32_le(in_s, dwState);
+            dwState = g_ms2pc[(unsigned int)dwState % 6];
+            in_uint32_le(in_s, dwProtocol);
+            in_uint8a(in_s, attr, 32);
+            in_uint32_le(in_s, dwAtrLen);
 
-            // TODO: why are we just returning the first name of the card?
-            in_utf16_le_terminated_as_utf8(in_s, lreader_name,
-                                           sizeof(lreader_name));
+            if (dwAtrLen < 0 || dwAtrLen > (int)sizeof(attr))
+            {
+                LOG(LOG_LEVEL_ERROR, "scard_function_status_return: "
+                    "bad cbAtrLen %d", dwAtrLen);
+                status = SCARD_F_INTERNAL_ERROR;
+            }
+            // Length of multistring and multistring data
+            else if (dwReaderLen <= 0)
+            {
+                lreader_name[0] = '\0';
+            }
+            else if (!s_check_rem_and_log(in_s, 4,
+                                          "scard_function_status_return:"))
+            {
+                status = SCARD_F_INTERNAL_ERROR;
+            }
+            else
+            {
+                in_uint8s(in_s, 4);  // Skip length of msz in bytes
+
+                // TODO: why are we just returning the first name of the card?
+                in_utf16_le_terminated_as_utf8(in_s, lreader_name,
+                                               sizeof(lreader_name));
+            }
+        }
+        if (status != 0)
+        {
+            dwState = 0;
+            dwProtocol = 0;
+            dwAtrLen = 0;
         }
     }
     LOG_DEVEL(LOG_LEVEL_DEBUG, "scard_function_status_return: dwAtrLen %d dwReaderLen %d "
@@ -1692,33 +1887,50 @@ scard_function_get_status_change_return(void *user_data,
         return 1;
     }
     s_push_layer(out_s, iso_hdr, 8);
-    if (status != 0)
+    cReaders = 0;
+    if (status == 0)
     {
-        out_uint32_le(out_s, 0); /* cReaders */
-        out_uint32_le(out_s, status); /* SCARD_S_SUCCESS status */
-    }
-    else
-    {
-        in_uint8s(in_s, 28);
-        in_uint32_le(in_s, cReaders);
-        LOG_DEVEL(LOG_LEVEL_DEBUG, "  cReaders %d", cReaders);
-        out_uint32_le(out_s, cReaders);
-        if (cReaders > 0)
+        if (!s_check_rem_and_log(in_s, 32,
+                                 "scard_function_get_status_change_return:"))
         {
-            for (index = 0; index < cReaders; index++)
+            status = SCARD_F_INTERNAL_ERROR;
+        }
+        else
+        {
+            in_uint8s(in_s, 28);
+            in_uint32_le(in_s, cReaders);
+            LOG_DEVEL(LOG_LEVEL_DEBUG, "  cReaders %d", cReaders);
+            /* each reader state is 48 bytes in and out */
+            if (cReaders < 0 || cReaders > s_rem(in_s) / 48)
             {
-                in_uint32_le(in_s, current_state);
-                out_uint32_le(out_s, current_state);
-                in_uint32_le(in_s, event_state);
-                out_uint32_le(out_s, event_state);
-                in_uint32_le(in_s, atr_len);
-                out_uint32_le(out_s, atr_len);
-                in_uint8a(in_s, atr, 36);
-                out_uint8a(out_s, atr, 36);
+                LOG(LOG_LEVEL_ERROR, "scard_function_get_status_change_return: "
+                    "bad cReaders %d", cReaders);
+                cReaders = 0;
+                status = SCARD_F_INTERNAL_ERROR;
+            }
+            /* cReaders, reader states and status */
+            else if (!s_check_rem_out(out_s, 8 + (size_t)cReaders * 48))
+            {
+                LOG(LOG_LEVEL_ERROR, "scard_function_get_status_change_return: "
+                    "too many readers %d", cReaders);
+                cReaders = 0;
+                status = SCARD_E_INSUFFICIENT_BUFFER;
             }
         }
-        out_uint32_le(out_s, status); /* SCARD_S_SUCCESS status */
     }
+    out_uint32_le(out_s, cReaders);
+    for (index = 0; index < cReaders; index++)
+    {
+        in_uint32_le(in_s, current_state);
+        out_uint32_le(out_s, current_state);
+        in_uint32_le(in_s, event_state);
+        out_uint32_le(out_s, event_state);
+        in_uint32_le(in_s, atr_len);
+        out_uint32_le(out_s, atr_len);
+        in_uint8a(in_s, atr, 36);
+        out_uint8a(out_s, atr, 36);
+    }
+    out_uint32_le(out_s, status); /* SCARD_S_SUCCESS status */
 
     s_mark_end(out_s);
     bytes = (int) (out_s->end - out_s->data);
