@@ -303,6 +303,15 @@ xrdp_mcs_ber_parse_header(struct xrdp_mcs *self, struct stream *s,
         l = l & ~0x80;
         *len = 0;
 
+        /* Three length octets already allow far more than we accept, and
+         * keep the shift below within an int */
+        if (l > 3)
+        {
+            LOG(LOG_LEVEL_ERROR, "Parsing [ITU-T X.690] Length: "
+                "%d length octets is too many", l);
+            return 1;
+        }
+
         while (l > 0)
         {
             if (!s_check_rem_and_log(s, 1, "Parsing [ITU-T X.690] Length"))

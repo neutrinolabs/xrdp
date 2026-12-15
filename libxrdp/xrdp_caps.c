@@ -41,6 +41,9 @@
  */
 #define MAX_MULTIFRAGMENTUPDATE_SIZE (2U * (3840 * 2160) * 16384 + 16384)
 
+static unsigned int
+calculate_multifragmentupdate_len(const struct xrdp_rdp *self);
+
 /*****************************************************************************/
 static int
 xrdp_caps_send_monitorlayout(struct xrdp_rdp *self)
@@ -672,6 +675,7 @@ xrdp_caps_process_multifragmentupdate(struct xrdp_rdp *self, struct stream *s,
                                       int len)
 {
     int MaxRequestSize;
+    unsigned int max_len;
 
     if (len < 4)
     {
@@ -679,6 +683,15 @@ xrdp_caps_process_multifragmentupdate(struct xrdp_rdp *self, struct stream *s,
         return 1;
     }
     in_uint32_le(s, MaxRequestSize);
+    /* We never need to send more than we advertised */
+    max_len = calculate_multifragmentupdate_len(self);
+    if (MaxRequestSize < 0 || (unsigned int)MaxRequestSize > max_len)
+    {
+        LOG(LOG_LEVEL_INFO, "xrdp_caps_process_multifragmentupdate: "
+            "limiting MaxRequestSize %u to %u", (unsigned int)MaxRequestSize,
+            max_len);
+        MaxRequestSize = (int)max_len;
+    }
     if (self->client_info.use_fast_path & 1)
     {
         self->client_info.max_fastpath_frag_bytes = MaxRequestSize;

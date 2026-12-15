@@ -358,7 +358,9 @@ xrdp_encoder_create(struct xrdp_mm *mm)
     else
     {
         self->frames_in_flight = client_info->max_unacknowledged_frame_count;
-        self->max_compressed_bytes = client_info->max_fastpath_frag_bytes & ~15;
+        /* libxrdp_fastpath_send_surface() allows at least 32 KB */
+        self->max_compressed_bytes =
+            MAX(client_info->max_fastpath_frag_bytes, 32 * 1024) & ~15;
     }
     /* make sure frames_in_flight is at least 1 */
     self->frames_in_flight = MAX(self->frames_in_flight, 1);
@@ -634,7 +636,7 @@ process_enc_rfx(struct xrdp_encoder *self, XRDP_ENC_DATA *enc)
                                                    enc->u.sc.width, enc->u.sc.height,
                                                    ((enc->u.sc.width + 63) & ~63) * 4,
                                                    rfxrects, enc->u.sc.num_drects,
-                                                   tiles, enc->u.sc.num_crects,
+                                                   tiles, tiles_left,
                                                    self->quants, self->num_quants,
                                                    encode_flags);
             }
@@ -666,8 +668,9 @@ process_enc_rfx(struct xrdp_encoder *self, XRDP_ENC_DATA *enc)
         {
             all_tiles_written += tiles_written;
         }
+        /* stop if a pass makes no progress, or it would repeat forever */
         finished =
-            (all_tiles_written == enc->u.sc.num_crects) || (tiles_written < 0);
+            (all_tiles_written == enc->u.sc.num_crects) || (tiles_written <= 0);
         enc_done->last = finished;
 
         /* done with msg */
