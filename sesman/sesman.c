@@ -503,7 +503,8 @@ sesman_main_loop(void)
             break;
         }
 
-        error = session_list_get_wait_objs(robjs, &robjs_count);
+        error = session_list_get_wait_objs(robjs, &robjs_count,
+                                           sizeof(robjs) / sizeof(robjs[0]));
         if (error != 0)
         {
             LOG(LOG_LEVEL_ERROR, "sesman_main_loop: "
