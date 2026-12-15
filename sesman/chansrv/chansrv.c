@@ -83,6 +83,11 @@ int g_exec_pid = 0;
 #define MAX_CHANNEL_BYTES (1 * 1024 * 1024 * 1024) /* 1 GB */
 #define MAX_CHANNEL_FRAG_BYTES 1600
 
+/* Largest clipboard PDU accepted from the client. Clipboard data can
+ * be large - an uncompressed 32bpp 7680x4320 bitmap needs over 132 MB.
+ * Other channels use DECHUNKER_DEFAULT_MAX_PDU_SIZE */
+#define CLIPRDR_MAX_PDU_SIZE (256 * 1024 * 1024)
+
 #define CHANSRV_DRDYNVC_STATUS_CLOSED       0
 #define CHANSRV_DRDYNVC_STATUS_OPEN_SENT    1
 #define CHANSRV_DRDYNVC_STATUS_OPEN         2
@@ -452,6 +457,7 @@ process_message_channel_setup(struct stream *s)
                     "No memory for dechunker for " CLIPRDR_SVC_CHANNEL_NAME);
                 return 1;
             }
+            vc_dechunker_set_max_pdu_size(ci->dc, CLIPRDR_MAX_PDU_SIZE);
             g_cliprdr_index = g_num_chan_items;
             g_cliprdr_chan_id = ci->id;
         }
