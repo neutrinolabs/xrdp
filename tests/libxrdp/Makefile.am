@@ -15,6 +15,7 @@ test_libxrdp_SOURCES = \
     test_libxrdp.h \
     test_libxrdp_main.c \
     test_libxrdp_process_monitor_stream.c \
+    test_xrdp_sec_process_mcs_data.c \
     test_xrdp_sec_process_mcs_data_monitors.c \
     test_xrdp_orders.c
 
