@@ -39,6 +39,19 @@ struct vc_dechunker;   // static virtual channel dechunker
 struct dyn_dechunker;  // dynamic channel dechunker
 
 /**
+ * Default limit on the size of a reassembled PDU
+ *
+ * The total size of a PDU is taken from the first chunk, which is
+ * received from the client. A buffer of this size is allocated before
+ * any more data arrives, so the size needs to be limited.
+ *
+ * Use vc_dechunker_set_max_pdu_size() or
+ * dyn_dechunker_set_max_pdu_size() for channels which need to
+ * receive larger PDUs.
+ */
+#define DECHUNKER_DEFAULT_MAX_PDU_SIZE (16 * 1024 * 1024)
+
+/**
  * Returned from vc_dechunker_process_chunk()
  */
 enum vc_dechunker_status
@@ -67,9 +80,27 @@ enum dyn_dechunker_status
  * @param chan_name - Name of channel
  * @param max_chunk_size - Max size of chunks allowed on channel
  * @return vc_dechunker
+ *
+ * The maximum size of a reassembled PDU is initially
+ * DECHUNKER_DEFAULT_MAX_PDU_SIZE
  */
 struct vc_dechunker *
 vc_dechunker_init(const char *chan_name, int max_chunk_size);
+
+/**
+ * Set the maximum size of a reassembled PDU for a static virtual
+ * channel dechunker
+ *
+ * @param self dechunker
+ * @param max_pdu_size Largest PDU which will be reassembled
+ * @return 0 for success
+ *
+ * PDUs with a larger total length are skipped and an error is logged.
+ * max_pdu_size may not be smaller than the max chunk size of the
+ * dechunker.
+ */
+int
+vc_dechunker_set_max_pdu_size(struct vc_dechunker *self, int max_pdu_size);
 
 /**
  * Free a static virtual channel dechunker
@@ -115,9 +146,26 @@ vc_dechunker_get_stream(struct vc_dechunker *self);
  *
  * @param chan_name - Name of channel
  * @return dyn_dechunker
+ *
+ * The maximum size of a reassembled PDU is initially
+ * DECHUNKER_DEFAULT_MAX_PDU_SIZE
  */
 struct dyn_dechunker *
 dyn_dechunker_init(const char *chan_name);
+
+/**
+ * Set the maximum size of a reassembled PDU for a dynamic virtual
+ * channel dechunker
+ *
+ * @param self dechunker
+ * @param max_pdu_size Largest PDU which will be reassembled
+ * @return 0 for success
+ *
+ * A DYNVC_DATA_FIRST PDU with a larger total length is treated as
+ * an error.
+ */
+int
+dyn_dechunker_set_max_pdu_size(struct dyn_dechunker *self, int max_pdu_size);
 
 /**
  * Free a dynamic channel dechunker
