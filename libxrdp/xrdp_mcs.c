@@ -586,8 +586,9 @@ xrdp_mcs_recv_edrq(struct xrdp_mcs *self)
         {
             return 1;
         }
-        in_uint16_be(s, self->userid); /* NonStandardParameter.key
-                                          NonStandardParameter.data */
+        /* NonStandardParameter.key, NonStandardParameter.data. The
+         * user ID is assigned by the server, so this is ignored */
+        in_uint8s(s, 2);
         LOG_DEVEL(LOG_LEVEL_TRACE, "Received [ITU-T T.125] DomainMCSPDU "
                   "choice index %d (ErectDomainRequest)", (opcode >> 2));
     }
@@ -653,8 +654,9 @@ xrdp_mcs_recv_aurq(struct xrdp_mcs *self)
         {
             return 1;
         }
-        in_uint16_be(s, self->userid); /* NonStandardParameter.key
-                                          NonStandardParameter.data */
+        /* NonStandardParameter.key, NonStandardParameter.data. The
+         * user ID is assigned by the server, so this is ignored */
+        in_uint8s(s, 2);
     }
     LOG_DEVEL(LOG_LEVEL_TRACE, "Received [ITU-T T.125] DomainMCSPDU "
               "choice index %d (AttachUserRequest)", (opcode >> 2));
