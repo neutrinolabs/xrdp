@@ -136,6 +136,8 @@ struct xrdp_sec
     void *decrypt_fips_info;
     void *sign_fips_info;
     int is_security_header_present; /* boolean */
+    int keys_established; /* boolean: Security Exchange PDU processed */
+    int info_pkt_received; /* boolean: Client Info PDU processed */
 };
 
 struct xrdp_process;

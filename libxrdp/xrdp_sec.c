@@ -1204,6 +1204,15 @@ xrdp_sec_recv_fastpath(struct xrdp_sec *self, struct stream *s)
         return 1;
     }
 
+    if (self->crypt_level > CRYPT_LEVEL_NONE &&
+            (!self->keys_established ||
+             !(self->fastpath_layer->secFlags & FASTPATH_INPUT_ENCRYPTED)))
+    {
+        LOG(LOG_LEVEL_ERROR, "xrdp_sec_recv_fastpath: unencrypted fast-path "
+            "input with Standard RDP Security");
+        return 1;
+    }
+
     if (self->fastpath_layer->secFlags & FASTPATH_INPUT_ENCRYPTED)
     {
         if (self->crypt_level == CRYPT_LEVEL_FIPS)
@@ -1339,6 +1348,27 @@ xrdp_sec_recv(struct xrdp_sec *self, struct stream *s, int *chan)
     LOG_DEVEL(LOG_LEVEL_TRACE, "Received header [MS-RDPBCGR] TS_SECURITY_HEADER "
               "flags 0x%8.8x, flagsHi (merged with flags)", flags);
 
+    if (self->crypt_level > CRYPT_LEVEL_NONE)
+    {
+        /* Standard RDP Security: the Security Exchange PDU comes first
+         * and only once. Everything after it is encrypted */
+        if (!self->keys_established)
+        {
+            if (!(flags & SEC_EXCHANGE_PKT) || (flags & SEC_ENCRYPT))
+            {
+                LOG(LOG_LEVEL_ERROR, "xrdp_sec_recv: expected a Security "
+                    "Exchange PDU, got flags 0x%8.8x", flags);
+                return 1;
+            }
+        }
+        else if ((flags & SEC_EXCHANGE_PKT) || !(flags & SEC_ENCRYPT))
+        {
+            LOG(LOG_LEVEL_ERROR, "xrdp_sec_recv: unexpected PDU with "
+                "flags 0x%8.8x after the Security Exchange PDU", flags);
+            return 1;
+        }
+    }
+
     if (flags & SEC_ENCRYPT) /* 0x08 */
     {
         char *data_signature = NULL;
@@ -1447,13 +1477,28 @@ xrdp_sec_recv(struct xrdp_sec *self, struct stream *s, int *chan)
         {
             xrdp_sec_establish_keys(self);
         }
+        self->keys_established = 1;
         *chan = 1; /* just set a non existing channel and exit */
         LOG_DEVEL(LOG_LEVEL_DEBUG, "xrdp_sec_recv: out channel 1 (non-existing channel)");
         return 0;
     }
 
+    if (flags & SEC_LICENSE_PKT)
+    {
+        /* We send STATUS_VALID_CLIENT, so there is nothing to process */
+        LOG(LOG_LEVEL_DEBUG, "xrdp_sec_recv: ignoring licensing PDU");
+        *chan = 1; /* just set a non existing channel and exit */
+        return 0;
+    }
+
     if (flags & SEC_INFO_PKT)
     {
+        if (self->info_pkt_received)
+        {
+            LOG(LOG_LEVEL_ERROR, "xrdp_sec_recv: repeated Client Info PDU");
+            return 1;
+        }
+        self->info_pkt_received = 1;
         if (xrdp_sec_process_logon_info(self, s) != 0)
         {
             LOG(LOG_LEVEL_ERROR, "xrdp_sec_recv: xrdp_sec_process_logon_info failed");
