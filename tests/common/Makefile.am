@@ -18,6 +18,7 @@ test_common_SOURCES = \
     test_explicit_bzero.c \
     test_fifo_calls.c \
     test_list_calls.c \
+    test_log.c \
     test_parse.c \
     test_string_calls.c \
     test_string_calls_unicode.c \
