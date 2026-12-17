@@ -111,6 +111,19 @@ in
                     libx264-dev \
                     libopenh264-dev"
                 ;;
+            xorgxrdp)
+                # min, plus what's needed to build xorgxrdp against
+                # this xrdp and run a test session with it (used by
+                # the mstsc smoke test)
+                PACKAGES="$PACKAGES \
+                    $PACKAGES_AMD64_MIN \
+                    git \
+                    openssl \
+                    xserver-xorg-core \
+                    xserver-xorg-dev \
+                    x11-xserver-utils \
+                    xterm"
+                ;;
             *)
                 echo "unsupported feature set: $FEATURE_SET"
                 exit 1;
