@@ -43,7 +43,7 @@ static intptr_t callback_total;
 
 /******************************************************************************/
 static int
-test_callback(struct xrdp_process *id, int msg,
+test_callback(intptr_t id, int msg,
               intptr_t param1, intptr_t param2,
               intptr_t param3, intptr_t param4)
 {
