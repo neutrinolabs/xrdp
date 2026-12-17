@@ -53,6 +53,7 @@ struct vc_dechunker
 {
     char name[64];
     int max_chunk_size;
+    int max_pdu_size;
     enum vc_dechunker_state state;
     struct stream *reassembly_s;
 };
@@ -60,6 +61,7 @@ struct vc_dechunker
 struct dyn_dechunker
 {
     char name[64];
+    int max_pdu_size;
     struct stream *reassembly_s;
 };
 
@@ -91,11 +93,36 @@ vc_dechunker_init(const char *chan_name, int max_chunk_size)
     {
         strlcpy(self->name, chan_name, sizeof(self->name));
         self->max_chunk_size = max_chunk_size;
+        self->max_pdu_size = MAX(DECHUNKER_DEFAULT_MAX_PDU_SIZE,
+                                 max_chunk_size);
         self->state = E_NO_DATA;
         self->reassembly_s = NULL;
     }
 
     return self;
+}
+
+/*****************************************************************************/
+int
+vc_dechunker_set_max_pdu_size(struct vc_dechunker *self, int max_pdu_size)
+{
+    int rv = 1;
+    if (self == NULL)
+    {
+        ; // Nothing to do
+    }
+    else if (max_pdu_size < self->max_chunk_size)
+    {
+        LOG(LOG_LEVEL_ERROR, "Dechunker: Max PDU size for %s is too small",
+            self->name);
+    }
+    else
+    {
+        self->max_pdu_size = max_pdu_size;
+        rv = 0;
+    }
+
+    return rv;
 }
 
 /*****************************************************************************/
@@ -166,6 +193,14 @@ handle_no_data_state(struct vc_dechunker *self,
                 LOG (LOG_LEVEL_ERROR,
                      "Dechunker: malformed first chunk received on %s",
                      self->name);
+                self->state = E_SKIPPING;
+            }
+            else if (total_size > self->max_pdu_size)
+            {
+                LOG (LOG_LEVEL_ERROR,
+                     "Dechunker: PDU of %d octets on %s exceeds the "
+                     "limit of %d octets",
+                     total_size, self->name, self->max_pdu_size);
                 self->state = E_SKIPPING;
             }
             else
@@ -395,10 +430,34 @@ dyn_dechunker_init(const char *chan_name)
     else
     {
         strlcpy(self->name, chan_name, sizeof(self->name));
+        self->max_pdu_size = DECHUNKER_DEFAULT_MAX_PDU_SIZE;
         self->reassembly_s = NULL;
     }
 
     return self;
+}
+
+/*****************************************************************************/
+int
+dyn_dechunker_set_max_pdu_size(struct dyn_dechunker *self, int max_pdu_size)
+{
+    int rv = 1;
+    if (self == NULL)
+    {
+        ; // Nothing to do
+    }
+    else if (max_pdu_size < 0)
+    {
+        LOG(LOG_LEVEL_ERROR, "Dechunker: Max PDU size for %s is invalid",
+            self->name);
+    }
+    else
+    {
+        self->max_pdu_size = max_pdu_size;
+        rv = 0;
+    }
+
+    return rv;
 }
 
 /*****************************************************************************/
@@ -430,6 +489,13 @@ dyn_dechunker_process_first_chunk(struct dyn_dechunker *self,
         LOG(LOG_LEVEL_ERROR,
             "Badly sized DYNVC_DATA_FIRST PDU received on dynamic channel %s",
             self->name);
+    }
+    else if (total_size > self->max_pdu_size)
+    {
+        LOG(LOG_LEVEL_ERROR,
+            "DYNVC_DATA_FIRST PDU of %d octets on dynamic channel %s "
+            "exceeds the limit of %d octets",
+            total_size, self->name, self->max_pdu_size);
     }
     else if (self->reassembly_s != NULL)
     {

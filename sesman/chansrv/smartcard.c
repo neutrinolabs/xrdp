@@ -2309,6 +2309,32 @@ scard_send_GetAttrib(IRP *irp, char *card, int card_bytes, READER_STATE *rs)
 ******************************************************************************/
 
 /**
+ * Reads the OutputBufferLength from a DR_CONTROL_RSP, and checks the
+ * output buffer it describes is all present in the stream
+ *
+ * @param s Stream positioned at OutputBufferLength
+ * @param[out] len OutputBufferLength, or 0 if the PDU is too short
+ * @return Non-zero if the PDU is long enough
+ *****************************************************************************/
+static int
+scard_get_output_len(struct stream *s, tui32 *len)
+{
+    *len = 0;
+    if (!s_check_rem_and_log(s, 4, "Parsing [MS-RDPEFS] DR_CONTROL_RSP"))
+    {
+        return 0;
+    }
+    in_uint32_le(s, *len);
+    if (!s_check_rem_and_log(s, *len,
+                             "Parsing [MS-RDPEFS] DR_CONTROL_RSP OutputBuffer"))
+    {
+        *len = 0;
+        return 0;
+    }
+    return 1;
+}
+
+/**
  *
  *****************************************************************************/
 static void
@@ -2326,7 +2352,10 @@ scard_handle_EstablishContext_Return(struct stream *s, IRP *irp,
         return;
     }
     /* get OutputBufferLen */
-    xstream_rd_u32_le(s, len);
+    if (!scard_get_output_len(s, &len))
+    {
+        IoStatus = SCARD_F_INTERNAL_ERROR;
+    }
     scard_function_establish_context_return(irp->user_data, s, len, IoStatus);
     devredir_irp_delete(irp);
     LOG_DEVEL(LOG_LEVEL_DEBUG, "leaving");
@@ -2350,7 +2379,10 @@ scard_handle_ReleaseContext_Return(struct stream *s, IRP *irp,
         return;
     }
     /* get OutputBufferLen */
-    xstream_rd_u32_le(s, len);
+    if (!scard_get_output_len(s, &len))
+    {
+        IoStatus = SCARD_F_INTERNAL_ERROR;
+    }
     scard_function_release_context_return(irp->user_data, s, len, IoStatus);
     devredir_irp_delete(irp);
     LOG_DEVEL(LOG_LEVEL_DEBUG, "leaving");
@@ -2376,7 +2408,10 @@ scard_handle_IsContextValid_Return(struct stream *s, IRP *irp,
     }
 
     /* get OutputBufferLen */
-    xstream_rd_u32_le(s, len);
+    if (!scard_get_output_len(s, &len))
+    {
+        IoStatus = SCARD_F_INTERNAL_ERROR;
+    }
     scard_function_is_context_valid_return(irp->user_data, s, len, IoStatus);
     devredir_irp_delete(irp);
     LOG_DEVEL(LOG_LEVEL_DEBUG, "leaving");
@@ -2400,7 +2435,10 @@ scard_handle_ListReaders_Return(struct stream *s, IRP *irp,
         return;
     }
     /* get OutputBufferLen */
-    xstream_rd_u32_le(s, len);
+    if (!scard_get_output_len(s, &len))
+    {
+        IoStatus = SCARD_F_INTERNAL_ERROR;
+    }
     scard_function_list_readers_return(irp->user_data, s, len, IoStatus);
     devredir_irp_delete(irp);
     LOG_DEVEL(LOG_LEVEL_DEBUG, "leaving");
@@ -2424,7 +2462,10 @@ scard_handle_GetStatusChange_Return(struct stream *s, IRP *irp,
         return;
     }
     /* get OutputBufferLen */
-    xstream_rd_u32_le(s, len);
+    if (!scard_get_output_len(s, &len))
+    {
+        IoStatus = SCARD_F_INTERNAL_ERROR;
+    }
     scard_function_get_status_change_return(irp->user_data, s, len, IoStatus);
     devredir_irp_delete(irp);
     LOG_DEVEL(LOG_LEVEL_DEBUG, "leaving");
@@ -2450,7 +2491,10 @@ scard_handle_Connect_Return(struct stream *s, IRP *irp,
     }
 
     /* get OutputBufferLen */
-    xstream_rd_u32_le(s, len);
+    if (!scard_get_output_len(s, &len))
+    {
+        IoStatus = SCARD_F_INTERNAL_ERROR;
+    }
 
     scard_function_connect_return(irp->user_data, s, len, IoStatus);
     devredir_irp_delete(irp);
@@ -2478,7 +2522,10 @@ scard_handle_Reconnect_Return(struct stream *s, IRP *irp,
     }
 
     /* get OutputBufferLen */
-    xstream_rd_u32_le(s, len);
+    if (!scard_get_output_len(s, &len))
+    {
+        IoStatus = SCARD_F_INTERNAL_ERROR;
+    }
     scard_function_reconnect_return(irp->user_data, s, len, IoStatus);
     devredir_irp_delete(irp);
     LOG_DEVEL(LOG_LEVEL_DEBUG, "leaving");
@@ -2504,7 +2551,10 @@ scard_handle_BeginTransaction_Return(struct stream *s, IRP *irp,
     }
 
     /* get OutputBufferLen */
-    xstream_rd_u32_le(s, len);
+    if (!scard_get_output_len(s, &len))
+    {
+        IoStatus = SCARD_F_INTERNAL_ERROR;
+    }
     scard_function_begin_transaction_return(irp->user_data, s, len, IoStatus);
     devredir_irp_delete(irp);
     LOG_DEVEL(LOG_LEVEL_DEBUG, "leaving");
@@ -2530,7 +2580,10 @@ scard_handle_EndTransaction_Return(struct stream *s, IRP *irp,
     }
 
     /* get OutputBufferLen */
-    xstream_rd_u32_le(s, len);
+    if (!scard_get_output_len(s, &len))
+    {
+        IoStatus = SCARD_F_INTERNAL_ERROR;
+    }
     scard_function_end_transaction_return(irp->user_data, s, len, IoStatus);
     devredir_irp_delete(irp);
     LOG_DEVEL(LOG_LEVEL_DEBUG, "leaving");
@@ -2556,7 +2609,10 @@ scard_handle_Status_Return(struct stream *s, IRP *irp,
     }
 
     /* get OutputBufferLen */
-    xstream_rd_u32_le(s, len);
+    if (!scard_get_output_len(s, &len))
+    {
+        IoStatus = SCARD_F_INTERNAL_ERROR;
+    }
     scard_function_status_return(irp->user_data, s, len, IoStatus);
     devredir_irp_delete(irp);
     LOG_DEVEL(LOG_LEVEL_DEBUG, "leaving");
@@ -2582,7 +2638,10 @@ scard_handle_Disconnect_Return(struct stream *s, IRP *irp,
     }
 
     /* get OutputBufferLen */
-    xstream_rd_u32_le(s, len);
+    if (!scard_get_output_len(s, &len))
+    {
+        IoStatus = SCARD_F_INTERNAL_ERROR;
+    }
     scard_function_disconnect_return(irp->user_data, s, len, IoStatus);
     devredir_irp_delete(irp);
     LOG_DEVEL(LOG_LEVEL_DEBUG, "leaving");
@@ -2607,7 +2666,10 @@ scard_handle_Transmit_Return(struct stream *s, IRP *irp, tui32 DeviceId,
     }
 
     /* get OutputBufferLen */
-    xstream_rd_u32_le(s, len);
+    if (!scard_get_output_len(s, &len))
+    {
+        IoStatus = SCARD_F_INTERNAL_ERROR;
+    }
     scard_function_transmit_return(irp->user_data, s, len, IoStatus);
     devredir_irp_delete(irp);
     LOG_DEVEL(LOG_LEVEL_DEBUG, "leaving");
@@ -2632,7 +2694,10 @@ scard_handle_Control_Return(struct stream *s, IRP *irp, tui32 DeviceId,
     }
 
     /* get OutputBufferLen */
-    xstream_rd_u32_le(s, len);
+    if (!scard_get_output_len(s, &len))
+    {
+        IoStatus = SCARD_F_INTERNAL_ERROR;
+    }
     scard_function_control_return(irp->user_data, s, len, IoStatus);
     devredir_irp_delete(irp);
     LOG_DEVEL(LOG_LEVEL_DEBUG, "leaving");
@@ -2657,7 +2722,10 @@ scard_handle_Cancel_Return(struct stream *s, IRP *irp, tui32 DeviceId,
     }
 
     /* get OutputBufferLen */
-    xstream_rd_u32_le(s, len);
+    if (!scard_get_output_len(s, &len))
+    {
+        IoStatus = SCARD_F_INTERNAL_ERROR;
+    }
     scard_function_cancel_return(irp->user_data, s, len, IoStatus);
     devredir_irp_delete(irp);
     LOG_DEVEL(LOG_LEVEL_DEBUG, "leaving");
@@ -2682,7 +2750,10 @@ scard_handle_GetAttrib_Return(struct stream *s, IRP *irp, tui32 DeviceId,
     }
 
     /* get OutputBufferLen */
-    xstream_rd_u32_le(s, len);
+    if (!scard_get_output_len(s, &len))
+    {
+        IoStatus = SCARD_F_INTERNAL_ERROR;
+    }
     scard_function_get_attrib_return(irp->user_data, s, len, IoStatus);
     devredir_irp_delete(irp);
     LOG_DEVEL(LOG_LEVEL_DEBUG, "leaving");

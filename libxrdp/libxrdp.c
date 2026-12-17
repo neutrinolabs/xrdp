@@ -290,7 +290,14 @@ libxrdp_process_data(struct xrdp_session *session, struct stream *s)
             case PDUTYPE_CONFIRMACTIVEPDU:
                 LOG_DEVEL(LOG_LEVEL_TRACE, "Processing received "
                           "[MS-RDPBCGR] PDUTYPE_CONFIRMACTIVEPDU");
-                xrdp_caps_process_confirm_active(rdp, s);
+                if (xrdp_caps_process_confirm_active(rdp, s) != 0)
+                {
+                    LOG(LOG_LEVEL_ERROR, "libxrdp_process_data: "
+                        "xrdp_caps_process_confirm_active failed");
+                    rv = 1;
+                    cont = 0;
+                    term = 1;
+                }
                 break;
             case PDUTYPE_DATAPDU:
                 LOG_DEVEL(LOG_LEVEL_TRACE, "Processing received "
@@ -2025,12 +2032,12 @@ libxrdp_process_monitor_stream(struct stream *s,
         " The number of monitors received is: %d",
         num_monitor);
 
-    if (num_monitor >= CLIENT_MONITOR_DATA_MAXIMUM_MONITORS)
+    if (num_monitor > CLIENT_MONITOR_DATA_MAXIMUM_MONITORS)
     {
         LOG(LOG_LEVEL_ERROR,
             "libxrdp_process_monitor_stream: [MS-RDPBCGR] Protocol"
             " error: TS_UD_CS_MONITOR monitorCount"
-            " MUST be less than %d, received: %d",
+            " MUST be no more than %d, received: %d",
             CLIENT_MONITOR_DATA_MAXIMUM_MONITORS, num_monitor);
         return SEC_PROCESS_MONITORS_ERR_TOO_MANY_MONITORS;
     }

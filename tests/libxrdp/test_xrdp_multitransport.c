@@ -37,6 +37,10 @@ static void setup(void)
     }
     iso_layer->selectedProtocol = PROTOCOL_SSL;
 
+    /* xrdp_sec_process_mcs_data() checks the colour depth, which the
+     * tests' client data doesn't set with a CS_CORE block */
+    rdp_layer->client_info.bpp = 16;
+
     /* A client and server which both want a reliable UDP side channel */
     rdp_layer->client_info.enable_multitransport = 1;
     sec_layer->multitransport.udp_available = 1;

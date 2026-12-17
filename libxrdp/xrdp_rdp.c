@@ -505,6 +505,10 @@ xrdp_rdp_recv(struct xrdp_rdp *self, struct stream *s, int *code)
 
     if (s->next_packet == 0 || s->next_packet >= s->end)
     {
+        if (!s_check_rem_and_log(s, 1, "Parsing PDU header"))
+        {
+            return 1;
+        }
         /* check for fastpath first */
         header = (const tui8 *) (s->p);
         if (header[0] != 0x3)
