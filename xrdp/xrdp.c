@@ -119,7 +119,7 @@ static int nocase_matches(const char *candidate, ...)
     const char *member;
     int result = 0;
 
-    va_start(vl, candidate);
+    va_start(vl, candidate); // coverity[UNINIT:FALSE]
     while ((member = va_arg(vl, const char *)) != NULL)
     {
         if (g_strcasecmp(candidate, member) == 0)

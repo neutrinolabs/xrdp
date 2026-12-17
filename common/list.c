@@ -271,7 +271,7 @@ list_add_strdup_multi(struct list *self, ...)
     const char *s;
     int rv = 1;
 
-    va_start(ap, self);
+    va_start(ap, self); // coverity[UNINIT:FALSE]
     while ((s = va_arg(ap, const char *)) != LIST_ADD_STRDUP_TERM)
     {
         if (!list_add_strdup(self, s))

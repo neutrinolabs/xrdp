@@ -171,7 +171,9 @@ xrdp_encoder_x264_encode(void *handle, int session, int left, int top,
             {
                 return 1;
             }
-            xe->yuvdata = g_new(char, width * height * 2);
+            /* The encoder uses the dimensions rounded up to 16 */
+            xe->yuvdata = g_new(char, xe->x264_params.i_width *
+                                xe->x264_params.i_height * 2);
             if (xe->yuvdata == NULL)
             {
                 x264_encoder_close(xe->x264_enc_han);

@@ -41,6 +41,10 @@
 #include "ms-rdpeclip.h"
 #include "xrdp_constants.h"
 
+/* Largest clip text accepted from the VNC server. Converting it for the
+ * RDP client can make it up to four times longer */
+#define MAX_RFB_CLIP_BYTES (16 * 1024 * 1024)
+
 /**
  * The formats we advertise as supported to the RDP client
  */
@@ -993,6 +997,12 @@ vnc_clip_process_rfb_data(struct vnc *v)
         {
             /* Skip this message */
             LOG(LOG_LEVEL_DEBUG, "Skipping %d clip bytes from RFB", size);
+            rv = skip_trans_bytes(v->trans, size);
+        }
+        else if (size > MAX_RFB_CLIP_BYTES)
+        {
+            LOG(LOG_LEVEL_WARNING, "Ignoring %d clip bytes from RFB "
+                "(limit is %d)", size, MAX_RFB_CLIP_BYTES);
             rv = skip_trans_bytes(v->trans, size);
         }
         else

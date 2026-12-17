@@ -987,7 +987,7 @@ log_message_with_location(const char *function_name,
     g_snprintf(buff, LOG_BUFFER_SIZE, "[%s(%s:%d)] %s",
                function_name, file_name, line_number, msg);
 
-    va_start(ap, msg);
+    va_start(ap, msg); // coverity[UNINIT:FALSE]
     rv = internal_log_message(level, override_destination_level, override_log_level, buff, ap);
     va_end(ap);
     return rv;
@@ -999,7 +999,7 @@ log_message(const enum logLevels lvl, const char *msg, ...)
     va_list ap;
     enum logReturns rv;
 
-    va_start(ap, msg);
+    va_start(ap, msg); // coverity[UNINIT:FALSE]
     rv = internal_log_message(lvl, 0, LOG_LEVEL_NEVER, msg, ap);
     va_end(ap);
     return rv;
@@ -1140,23 +1140,22 @@ getLogFile(char *replybuf, int bufsize)
 }
 
 /**
- * Returns formatted datetime for log
+ * Returns formatted datetime for log, for a given time
  */
 char *
-getFormattedDateTime(char *replybuf, int bufsize)
+log_format_timestamp(const struct timeval *tv, char *replybuf, int bufsize)
 {
     char buf_datetime[21]; /* 2022-10-07T16:36:04 + . */
     char buf_millisec[4];  /* 357 */
     char buf_timezone[6];  /* +0900 */
 
     struct tm *now;
-    struct timeval tv;
     int millisec;
 
-    gettimeofday(&tv, NULL);
-    now = localtime(&tv.tv_sec);
+    now = localtime(&tv->tv_sec);
 
-    millisec = (tv.tv_usec + 500 / 1000);
+    /* Truncate rather than round, so we never get 1000 */
+    millisec = (int)(tv->tv_usec / 1000);
     g_snprintf(buf_millisec, sizeof(buf_millisec), "%03d", millisec);
 
     strftime(buf_datetime, sizeof(buf_datetime), "%FT%T.", now);
@@ -1164,6 +1163,18 @@ getFormattedDateTime(char *replybuf, int bufsize)
     g_snprintf(replybuf, bufsize, "[%s%s%s] ", buf_datetime, buf_millisec, buf_timezone);
 
     return replybuf;
+}
+
+/**
+ * Returns formatted datetime for log
+ */
+char *
+getFormattedDateTime(char *replybuf, int bufsize)
+{
+    struct timeval tv;
+
+    gettimeofday(&tv, NULL);
+    return log_format_timestamp(&tv, replybuf, bufsize);
 }
 
 /*****************************************************************************/

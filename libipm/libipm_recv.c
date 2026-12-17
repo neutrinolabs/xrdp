@@ -258,7 +258,7 @@ log_parse_error(struct trans *trans, const char *format, ...)
     {
         va_list ap;
 
-        va_start(ap, format);
+        va_start(ap, format); // coverity[UNINIT:FALSE]
         vsnprintf(&buff[len], sizeof(buff) - len, format, ap);
         va_end(ap);
     }
@@ -656,7 +656,7 @@ libipm_msg_in_parse(struct trans *trans, const char *format, ...)
     {
         va_list argptr;
 
-        va_start(argptr, format);
+        va_start(argptr, format); // coverity[UNINIT:FALSE]
         rv = libipm_msg_in_parsev(trans, format, &argptr);
         va_end(argptr);
     }
