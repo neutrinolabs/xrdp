@@ -44,7 +44,7 @@ out_cs_core_required(struct stream *s, int color_depth)
     out_uint16_le(s, 0xaa03); /* SASSequence */
     out_uint32_le(s, 0x409); /* keyboardLayout */
     out_uint32_le(s, 0); /* clientBuild */
-    out_uint8s(s, INFO_CLIENT_NAME_BYTES_UTF16); /* clientName */
+    out_uint8s(s, INFO_CLIENT_NAME_BYTES); /* clientName */
     out_uint32_le(s, 4); /* keyboardType */
     out_uint32_le(s, 0); /* keyboardSubType */
     out_uint32_le(s, 12); /* keyboardFunctionKey */
