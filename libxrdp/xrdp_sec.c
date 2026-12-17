@@ -389,7 +389,12 @@ ts_info_utf16_in(struct stream *s, int src_bytes, char *dst, int dst_len)
 
     LOG_DEVEL(LOG_LEVEL_TRACE, "ts_info_utf16_in: uni_len %d, dst_len %d", src_bytes, dst_len);
 
-    if (!s_check_rem_and_log(s, src_bytes + 2, "ts_info_utf16_in"))
+    if ((src_bytes % 2) != 0)
+    {
+        LOG(LOG_LEVEL_ERROR, "ts_info_utf16_in: odd length %d", src_bytes);
+        rv = 1;
+    }
+    else if (!s_check_rem_and_log(s, src_bytes + 2, "ts_info_utf16_in"))
     {
         rv = 1;
     }
@@ -1204,6 +1209,15 @@ xrdp_sec_recv_fastpath(struct xrdp_sec *self, struct stream *s)
         return 1;
     }
 
+    if (self->crypt_level > CRYPT_LEVEL_NONE &&
+            (!self->keys_established ||
+             !(self->fastpath_layer->secFlags & FASTPATH_INPUT_ENCRYPTED)))
+    {
+        LOG(LOG_LEVEL_ERROR, "xrdp_sec_recv_fastpath: unencrypted fast-path "
+            "input with Standard RDP Security");
+        return 1;
+    }
+
     if (self->fastpath_layer->secFlags & FASTPATH_INPUT_ENCRYPTED)
     {
         if (self->crypt_level == CRYPT_LEVEL_FIPS)
@@ -1279,7 +1293,7 @@ xrdp_sec_recv_fastpath(struct xrdp_sec *self, struct stream *s)
          * If numberEvents is not provided in fpInputHeader, it will be provided
          * as one additional byte here.
          */
-        if (!s_check_rem_and_log(s, 8, "Parsing [MS-RDPBCGR] TS_FP_INPUT_PDU numEvents"))
+        if (!s_check_rem_and_log(s, 1, "Parsing [MS-RDPBCGR] TS_FP_INPUT_PDU numEvents"))
         {
             return 1;
         }
@@ -1338,6 +1352,27 @@ xrdp_sec_recv(struct xrdp_sec *self, struct stream *s, int *chan)
     in_uint32_le(s, flags);
     LOG_DEVEL(LOG_LEVEL_TRACE, "Received header [MS-RDPBCGR] TS_SECURITY_HEADER "
               "flags 0x%8.8x, flagsHi (merged with flags)", flags);
+
+    if (self->crypt_level > CRYPT_LEVEL_NONE)
+    {
+        /* Standard RDP Security: the Security Exchange PDU comes first
+         * and only once. Everything after it is encrypted */
+        if (!self->keys_established)
+        {
+            if (!(flags & SEC_EXCHANGE_PKT) || (flags & SEC_ENCRYPT))
+            {
+                LOG(LOG_LEVEL_ERROR, "xrdp_sec_recv: expected a Security "
+                    "Exchange PDU, got flags 0x%8.8x", flags);
+                return 1;
+            }
+        }
+        else if ((flags & SEC_EXCHANGE_PKT) || !(flags & SEC_ENCRYPT))
+        {
+            LOG(LOG_LEVEL_ERROR, "xrdp_sec_recv: unexpected PDU with "
+                "flags 0x%8.8x after the Security Exchange PDU", flags);
+            return 1;
+        }
+    }
 
     if (flags & SEC_ENCRYPT) /* 0x08 */
     {
@@ -1447,13 +1482,28 @@ xrdp_sec_recv(struct xrdp_sec *self, struct stream *s, int *chan)
         {
             xrdp_sec_establish_keys(self);
         }
+        self->keys_established = 1;
         *chan = 1; /* just set a non existing channel and exit */
         LOG_DEVEL(LOG_LEVEL_DEBUG, "xrdp_sec_recv: out channel 1 (non-existing channel)");
         return 0;
     }
 
+    if (flags & SEC_LICENSE_PKT)
+    {
+        /* We send STATUS_VALID_CLIENT, so there is nothing to process */
+        LOG(LOG_LEVEL_DEBUG, "xrdp_sec_recv: ignoring licensing PDU");
+        *chan = 1; /* just set a non existing channel and exit */
+        return 0;
+    }
+
     if (flags & SEC_INFO_PKT)
     {
+        if (self->info_pkt_received)
+        {
+            LOG(LOG_LEVEL_ERROR, "xrdp_sec_recv: repeated Client Info PDU");
+            return 1;
+        }
+        self->info_pkt_received = 1;
         if (xrdp_sec_process_logon_info(self, s) != 0)
         {
             LOG(LOG_LEVEL_ERROR, "xrdp_sec_recv: xrdp_sec_process_logon_info failed");
@@ -1824,7 +1874,21 @@ xrdp_sec_process_mcs_data_CS_CORE(struct xrdp_sec *self, struct stream *s)
               highColorDepth == 0x0010 ? "HIGH_COLOR_16BPP" :
               highColorDepth == 0x0018 ? "HIGH_COLOR_24BPP" :
               "unknown");
-    client_info->bpp = highColorDepth;
+    switch (highColorDepth)
+    {
+        case 4:
+        case 8:
+        case 15:
+        case 16:
+        case 24:
+            client_info->bpp = highColorDepth;
+            break;
+        default:
+            LOG(LOG_LEVEL_ERROR, "[MS-RDPBCGR] Protocol error: "
+                "TS_UD_CS_CORE highColorDepth 0x%4.4x is not valid",
+                highColorDepth);
+            return 1;
+    }
 
     if (!s_check_rem(s, 2))
     {
@@ -2271,6 +2335,74 @@ xrdp_sec_process_mcs_data_monitors_ex(struct xrdp_sec *self, struct stream *s)
 }
 
 /*****************************************************************************/
+/* Process one [MS-RDPBCGR] client data block. On entry s->p is just past
+ * the TS_UD_HEADER and s->end is the end of the block */
+static int
+xrdp_sec_process_mcs_data_block(struct xrdp_sec *self, struct stream *s,
+                                int tag)
+{
+    switch (tag)
+    {
+        case SEC_TAG_CLI_INFO:     /* CS_CORE           0xC001 */
+            if (xrdp_sec_process_mcs_data_CS_CORE(self, s) != 0)
+            {
+                LOG(LOG_LEVEL_ERROR,
+                    "Processing [MS-RDPBCGR] TS_UD_CS_CORE failed");
+                return 1;
+            }
+            break;
+        case SEC_TAG_CLI_CRYPT:    /* CS_SECURITY       0xC002 */
+            if (xrdp_sec_process_mcs_data_CS_SECURITY(self, s) != 0)
+            {
+                LOG(LOG_LEVEL_ERROR,
+                    "Processing [MS-RDPBCGR] TS_UD_CS_SEC failed");
+                return 1;
+            }
+            break;
+        case SEC_TAG_CLI_CHANNELS: /* CS_NET            0xC003 */
+            if (xrdp_sec_process_mcs_data_channels(self, s) != 0)
+            {
+                LOG(LOG_LEVEL_ERROR,
+                    "Processing [MS-RDPBCGR] TS_UD_CS_NET failed");
+                return 1;
+            }
+            break;
+        case SEC_TAG_CLI_4:        /* CS_CLUSTER        0xC004 */
+            LOG_DEVEL(LOG_LEVEL_DEBUG, "Received [MS-RDPBCGR] TS_UD_CS_CLUSTER - no-op");
+            break;
+        case SEC_TAG_CLI_MONITOR:  /* CS_MONITOR        0xC005 */
+            if (xrdp_sec_process_mcs_data_monitors(self, s) != 0)
+            {
+                LOG(LOG_LEVEL_ERROR,
+                    "Processing [MS-RDPBCGR] TS_UD_CS_MONITOR failed");
+                return 1;
+            }
+            break;
+        case SEC_TAG_CLI_MONITOR_EX:  /* CS_MONITOR_EX     0xC008 */
+            if (xrdp_sec_process_mcs_data_monitors_ex(self, s) != 0)
+            {
+                LOG(LOG_LEVEL_ERROR,
+                    "Processing [MS-RDPBCGR] TS_UD_CS_MONITOR_EX failed");
+                return 1;
+            }
+            break;
+        /* CS_MCS_MSGCHANNEL 0xC006
+           CS_MULTITRANSPORT 0xC00A
+           SC_CORE           0x0C01
+           SC_SECURITY       0x0C02
+           SC_NET            0x0C03
+           SC_MCS_MSGCHANNEL 0x0C04
+           SC_MULTITRANSPORT 0x0C08 */
+        default:
+            LOG(LOG_LEVEL_WARNING,
+                "Received [MS-RDPBCGR] TS_UD_HEADER type 0x%4.4x "
+                "is unknown (ignored)", tag);
+            break;
+    }
+    return 0;
+}
+
+/*****************************************************************************/
 /* Process a Client MCS Connect Initial PDU with GCC Conference Create Request.
    process client mcs data, we need some things in here to create the server
    mcs data */
@@ -2279,8 +2411,10 @@ xrdp_sec_process_mcs_data(struct xrdp_sec *self)
 {
     struct stream *s = (struct stream *)NULL;
     char *hold_p = (char *)NULL;
+    char *data_end;
     int tag = 0;
     int size = 0;
+    int rv = 0;
     struct xrdp_client_info *client_info = &self->rdp_layer->client_info;
 
     s = &(self->client_mcs_data);
@@ -2313,63 +2447,14 @@ xrdp_sec_process_mcs_data(struct xrdp_sec *self)
             break;
         }
 
-        switch (tag)
+        /* Don't let a block's parser read into the next block */
+        data_end = s->end;
+        s->end = hold_p + size;
+        rv = xrdp_sec_process_mcs_data_block(self, s, tag);
+        s->end = data_end;
+        if (rv != 0)
         {
-            case SEC_TAG_CLI_INFO:     /* CS_CORE           0xC001 */
-                if (xrdp_sec_process_mcs_data_CS_CORE(self, s) != 0)
-                {
-                    LOG(LOG_LEVEL_ERROR,
-                        "Processing [MS-RDPBCGR] TS_UD_CS_CORE failed");
-                    return 1;
-                }
-                break;
-            case SEC_TAG_CLI_CRYPT:    /* CS_SECURITY       0xC002 */
-                if (xrdp_sec_process_mcs_data_CS_SECURITY(self, s) != 0)
-                {
-                    LOG(LOG_LEVEL_ERROR,
-                        "Processing [MS-RDPBCGR] TS_UD_CS_SEC failed");
-                    return 1;
-                }
-                break;
-            case SEC_TAG_CLI_CHANNELS: /* CS_NET            0xC003 */
-                if (xrdp_sec_process_mcs_data_channels(self, s) != 0)
-                {
-                    LOG(LOG_LEVEL_ERROR,
-                        "Processing [MS-RDPBCGR] TS_UD_CS_NET failed");
-                    return 1;
-                }
-                break;
-            case SEC_TAG_CLI_4:        /* CS_CLUSTER        0xC004 */
-                LOG_DEVEL(LOG_LEVEL_DEBUG, "Received [MS-RDPBCGR] TS_UD_CS_CLUSTER - no-op");
-                break;
-            case SEC_TAG_CLI_MONITOR:  /* CS_MONITOR        0xC005 */
-                if (xrdp_sec_process_mcs_data_monitors(self, s) != 0)
-                {
-                    LOG(LOG_LEVEL_ERROR,
-                        "Processing [MS-RDPBCGR] TS_UD_CS_MONITOR failed");
-                    return 1;
-                }
-                break;
-            case SEC_TAG_CLI_MONITOR_EX:  /* CS_MONITOR_EX     0xC008 */
-                if (xrdp_sec_process_mcs_data_monitors_ex(self, s) != 0)
-                {
-                    LOG(LOG_LEVEL_ERROR,
-                        "Processing [MS-RDPBCGR] TS_UD_CS_MONITOR_EX failed");
-                    return 1;
-                }
-                break;
-            /* CS_MCS_MSGCHANNEL 0xC006
-               CS_MULTITRANSPORT 0xC00A
-               SC_CORE           0x0C01
-               SC_SECURITY       0x0C02
-               SC_NET            0x0C03
-               SC_MCS_MSGCHANNEL 0x0C04
-               SC_MULTITRANSPORT 0x0C08 */
-            default:
-                LOG(LOG_LEVEL_WARNING,
-                    "Received [MS-RDPBCGR] TS_UD_HEADER type 0x%4.4x "
-                    "is unknown (ignored)", tag);
-                break;
+            return 1;
         }
 
         s->p = hold_p + size;
@@ -2387,6 +2472,20 @@ xrdp_sec_process_mcs_data(struct xrdp_sec *self)
                 client_info->max_bpp);
             client_info->bpp = client_info->max_bpp;
         }
+    }
+
+    switch (client_info->bpp)
+    {
+        case 8:
+        case 15:
+        case 16:
+        case 24:
+        case 32:
+            break;
+        default:
+            LOG(LOG_LEVEL_ERROR, "Color depth of %d bits-per-pixel "
+                "is not supported", client_info->bpp);
+            return 1;
     }
 
     /* set p to beginning */
