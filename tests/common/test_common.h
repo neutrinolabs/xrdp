@@ -12,6 +12,7 @@ Suite *make_suite_test_explicit_bzero(void);
 Suite *make_suite_test_fifo(void);
 Suite *make_suite_test_list(void);
 Suite *make_suite_test_list16(void);
+Suite *make_suite_test_log(void);
 Suite *make_suite_test_parse(void);
 Suite *make_suite_test_set_int(void);
 Suite *make_suite_test_string(void);
