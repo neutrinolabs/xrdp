@@ -184,6 +184,12 @@ xrdp_channel_call_callback(struct xrdp_channel *self, struct stream *s,
         if (session->callback != 0)
         {
             size = (int)(s->end - s->p);
+            if (size < 0)
+            {
+                LOG(LOG_LEVEL_ERROR, "xrdp_channel_call_callback: "
+                    "stream overrun on channel id %d", channel_id);
+                return 1;
+            }
             /* in xrdp_wm.c */
             rv = session->callback(session->id, 0x5555,
                                    MAKELONG(channel_id, flags),
