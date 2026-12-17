@@ -2745,9 +2745,11 @@ xrdp_mm_process_channel_data(struct xrdp_mm *self, tbus param1, tbus param2,
         int total_length = param4;
 
         // Check passed-in lengths
-        if (length > 65535)
+        if (length < 0 || length > 65535)
         {
-            LOG(LOG_LEVEL_ERROR, "xrdp_mm_process_channel_data(): length overflow");
+            LOG(LOG_LEVEL_ERROR,
+                "xrdp_mm_process_channel_data(): length %d out of range",
+                length);
             return 1;
         }
 

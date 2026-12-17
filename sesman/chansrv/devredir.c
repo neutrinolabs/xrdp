@@ -97,7 +97,8 @@ enum COMPLETION_TYPE
     CID_LOOKUP,
     CID_SETATTR,
     CID_STATFS,
-    CID_STATFS_RESP
+    CID_STATFS_RESP,
+    CID_FILE_OPEN    /* File is open. No request outstanding */
 };
 
 
@@ -230,6 +231,7 @@ static const char *completion_type_to_str(enum COMPLETION_TYPE cid)
         (cid == CID_SETATTR)            ?  "CID_SETATTR" :
         (cid == CID_STATFS)             ?  "CID_STATFS" :
         (cid == CID_STATFS_RESP)        ?  "CID_STATFS_RESP" :
+        (cid == CID_FILE_OPEN)          ?  "CID_FILE_OPEN" :
         /* default */                      "<unknown>";
 };
 #endif
@@ -1135,9 +1137,17 @@ devredir_proc_device_iocompletion(struct stream *s)
                 xfuse_devredir_cb_create_file(
                     (struct state_create *) irp->fuse_info,
                     IoStatus, DeviceId, irp->FileId);
+                /* The callback has freed fuse_info */
+                irp->fuse_info = NULL;
                 if (irp->gen.create.creating_dir || IoStatus != STATUS_SUCCESS)
                 {
                     devredir_irp_delete(irp);
+                }
+                else
+                {
+                    /* Keep the IRP for the close, but don't process any
+                     * more completions for the create */
+                    irp->completion_type = CID_FILE_OPEN;
                 }
                 break;
 
@@ -1233,6 +1243,12 @@ devredir_proc_device_iocompletion(struct stream *s)
                 devredir_proc_cid_statfs_resp(irp, s, IoStatus);
                 break;
 
+            case CID_FILE_OPEN:
+                LOG(LOG_LEVEL_WARNING, "Ignoring unexpected completion for "
+                    "open file. DeviceId=0x%x CompletionId=0x%x",
+                    DeviceId, CompletionId);
+                break;
+
             default:
                 LOG_DEVEL(LOG_LEVEL_ERROR, "got unknown CompletionID: DeviceId=0x%x "
                           "CompletionId=0x%x IoStatus=0x%x",
@@ -1264,10 +1280,15 @@ devredir_proc_query_dir_response(IRP *irp,
 #define FILE_DIRECTORY_INFORMATION_SIZE(FileNameLength) \
     ((4 + 4 + 8 + 8 + 8 + 8 + 8 + 8 + 4 + 4) + FileNameLength)
 
-    xstream_seek(s_in, 4);  /* Length */
-
     if (IoStatus == STATUS_SUCCESS)
     {
+        if (!s_check_rem_and_log(s_in, 4,
+                                 "Parsing [MS-RDPEFS] DR_DRIVE_QUERY_DIRECTORY_RSP"))
+        {
+            return -1;
+        }
+        xstream_seek(s_in, 4);  /* Length */
+
         /* process FILE_DIRECTORY_INFORMATION structures */
         while (1)
         {
@@ -2356,8 +2377,16 @@ devredir_proc_cid_open(IRP *irp,
 
     xfuse_devredir_cb_open_file((struct state_open *) irp->fuse_info,
                                 IoStatus, irp->DeviceId, irp->FileId);
+    /* The callback has freed fuse_info */
+    irp->fuse_info = NULL;
 
-    if (IoStatus != STATUS_SUCCESS)
+    if (IoStatus == STATUS_SUCCESS)
+    {
+        /* Keep the IRP for the close, but don't process any
+         * more completions for the open */
+        irp->completion_type = CID_FILE_OPEN;
+    }
+    else
     {
         if (irp->FileId != 0)
         {

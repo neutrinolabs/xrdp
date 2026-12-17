@@ -16,6 +16,7 @@ int main (void)
     srunner_add_suite(sr, make_suite_test_monitor_processing());
     srunner_add_suite(sr, make_suite_test_xrdp_orders());
     srunner_add_suite(sr, make_suite_test_xrdp_sec_process_mcs_data());
+    srunner_add_suite(sr, make_suite_test_xrdp_channel());
 
     srunner_set_tap(sr, "-");
 
