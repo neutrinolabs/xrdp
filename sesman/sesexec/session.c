@@ -929,12 +929,22 @@ session_start_wrapped(struct login_info *login_info,
 #endif
 
     /* Session modules may want to know how the session will be
-       displayed, e.g. to choose a GPU (or none) for it */
-    if (s->codec[0] != '\0' &&
-            auth_put_env(login_info->auth_info, "XRDP_SESSION_CODEC",
-                         s->codec) != 0)
+       displayed, e.g. to choose a GPU (or none) for it. Only pass on
+       the values xrdp documents */
+    if (s->codec[0] != '\0')
     {
-        return E_SCP_SCREATE_GENERAL_ERROR;
+        if (g_strcmp(s->codec, "h264") != 0 &&
+                g_strcmp(s->codec, "rfx") != 0 &&
+                g_strcmp(s->codec, "jpeg") != 0)
+        {
+            LOG(LOG_LEVEL_WARNING, "Ignoring unknown session codec \"%s\"",
+                s->codec);
+        }
+        else if (auth_put_env(login_info->auth_info, "XRDP_SESSION_CODEC",
+                              s->codec) != 0)
+        {
+            return E_SCP_SCREATE_GENERAL_ERROR;
+        }
     }
 
     if (auth_start_session(login_info->auth_info, sd->display) != 0)
