@@ -41,6 +41,10 @@
 #include "ms-rdpeclip.h"
 #include "xrdp_constants.h"
 
+/* Largest clip text accepted from the VNC server. Converting it for the
+ * RDP client can make it up to four times longer */
+#define MAX_RFB_CLIP_BYTES (16 * 1024 * 1024)
+
 /**
  * The formats we advertise as supported to the RDP client
  */
@@ -403,6 +407,7 @@ handle_cb_format_data_request(struct vnc *v, struct stream *s)
     int rv = 0;
     int msg_flags = CB_RESPONSE_OK;
     int lf_count;
+    int length;
     int alloclen = 64;
 #ifdef USE_DEVEL_LOGGING
     char scratch[64];
@@ -417,6 +422,8 @@ handle_cb_format_data_request(struct vnc *v, struct stream *s)
               cf2text(format, scratch, sizeof(scratch)));
 
 
+    length = s_rem(vc->rfb_clip_s);
+
     /* For all formats, we need to convert to Windows carriage control,
      * so we need to know how many '\n' characters become '\r\n' */
     lf_count = char_count_in(vc->rfb_clip_s, '\n');
@@ -428,13 +435,13 @@ handle_cb_format_data_request(struct vnc *v, struct stream *s)
         case CF_TEXT:
             /* We need to allocate enough characters to hold the string
              * with '\n' becoming '\r\n' and also for a terminator. */
-            alloclen += vc->rfb_clip_s->size + lf_count + 1;
+            alloclen += length + lf_count + 1;
             break;
 
         case CF_UNICODETEXT:
             /* As CF_TEXT, but twice as much, as each ANSI character maps to
              * two octets */
-            alloclen += (vc->rfb_clip_s->size + lf_count + 1) * 2;
+            alloclen += (length + lf_count + 1) * 2;
             break;
 
         case CF_LOCALE:
@@ -479,7 +486,7 @@ handle_cb_format_data_request(struct vnc *v, struct stream *s)
                 break;
 
             case CF_TEXT:
-                for (i = 0; i < vc->rfb_clip_s->size; ++i)
+                for (i = 0; i < length; ++i)
                 {
                     char c = vc->rfb_clip_s->data[i];
                     if (c == '\n')
@@ -496,7 +503,7 @@ handle_cb_format_data_request(struct vnc *v, struct stream *s)
                 /* The VNC clipboard format (ISO 8859-1)
                    maps directly to UTF-16LE by moving over the bottom 8 bits,
                    and setting the top 8 bits to zero */
-                for (i = 0; i < vc->rfb_clip_s->size; ++i)
+                for (i = 0; i < length; ++i)
                 {
                     char c = vc->rfb_clip_s->data[i];
                     if (c == '\n')
@@ -990,6 +997,12 @@ vnc_clip_process_rfb_data(struct vnc *v)
         {
             /* Skip this message */
             LOG(LOG_LEVEL_DEBUG, "Skipping %d clip bytes from RFB", size);
+            rv = skip_trans_bytes(v->trans, size);
+        }
+        else if (size > MAX_RFB_CLIP_BYTES)
+        {
+            LOG(LOG_LEVEL_WARNING, "Ignoring %d clip bytes from RFB "
+                "(limit is %d)", size, MAX_RFB_CLIP_BYTES);
             rv = skip_trans_bytes(v->trans, size);
         }
         else

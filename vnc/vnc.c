@@ -1538,7 +1538,20 @@ lib_framebuffer_update(struct vnc *v)
                 {
                     in_uint16_be(s, srcx);
                     in_uint16_be(s, srcy);
-                    error = v->server_screen_blt(v, x, y, cx, cy, srcx, srcy);
+                    // Check the source lies entirely within the
+                    // framebuffer
+                    if (srcx + cx <= v->server_layout.total_width &&
+                            srcy + cy <= v->server_layout.total_height)
+                    {
+                        error = v->server_screen_blt(v, x, y, cx, cy,
+                                                     srcx, srcy);
+                    }
+                    else
+                    {
+                        LOG(LOG_LEVEL_ERROR,
+                            "Out-of-bounds RFB CopyRect encoding received");
+                        error = 1;
+                    }
                 }
             }
             else if (encoding == RFB_ENC_CURSOR)

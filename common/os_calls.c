@@ -220,7 +220,7 @@ g_printf(const char *format, ...)
 {
     va_list ap;
 
-    va_start(ap, format);
+    va_start(ap, format); // coverity[UNINIT:FALSE]
     vfprintf(stdout, format, ap);
     va_end(ap);
 }
@@ -231,7 +231,7 @@ g_sprintf(char *dest, const char *format, ...)
 {
     va_list ap;
 
-    va_start(ap, format);
+    va_start(ap, format); // coverity[UNINIT:FALSE]
     vsprintf(dest, format, ap);
     va_end(ap);
 }
@@ -243,7 +243,7 @@ g_snprintf(char *dest, int len, const char *format, ...)
     int err;
     va_list ap;
 
-    va_start(ap, format);
+    va_start(ap, format); // coverity[UNINIT:FALSE]
     err = vsnprintf(dest, len, format, ap);
     va_end(ap);
 
@@ -256,7 +256,7 @@ g_writeln(const char *format, ...)
 {
     va_list ap;
 
-    va_start(ap, format);
+    va_start(ap, format); // coverity[UNINIT:FALSE]
     vfprintf(stdout, format, ap);
     va_end(ap);
 #if defined(_WIN32)
@@ -272,7 +272,7 @@ g_write(const char *format, ...)
 {
     va_list ap;
 
-    va_start(ap, format);
+    va_start(ap, format); // coverity[UNINIT:FALSE]
     vfprintf(stdout, format, ap);
     va_end(ap);
 }
@@ -1583,9 +1583,9 @@ g_sck_recv_fd_set(int sck, void *ptr, unsigned int len,
                 // control_un.control      data
                 unsigned int max_data_len =
                     sizeof(control_un.control) - (data - control_un.control);
-                if (len > max_data_len)
+                if (data_len > max_data_len)
                 {
-                    len = max_data_len;
+                    data_len = max_data_len;
                 }
 
                 // Process all the file descriptors in the structure

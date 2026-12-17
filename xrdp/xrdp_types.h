@@ -436,8 +436,10 @@ struct xrdp_mm
     struct guid guid; /* GUID for the session, or all zeros  */
     int code; /* 0=Xvnc session, 20=xorg driver mode */
     struct xrdp_encoder *encoder;
-    int cs2xr_cid_map[256];
-    int xr2cr_cid_map[256];
+    // Maps a chansrv channel ID to a client channel ID
+    uint32_t cs2xr_cid_map[DRDYNVC_CHANNEL_COUNT];
+    // Maps a client channel ID to a chansrv channel ID
+    uint32_t xr2cr_cid_map[DRDYNVC_CHANNEL_COUNT];
     int dynamic_monitor_chanid;
     struct xrdp_egfx *egfx;
     int egfx_up;
@@ -761,6 +763,7 @@ struct xrdp_startup_params
     int help;
     int version;
     int fork;
+    unsigned int max_threads;
     int dump_config;
     int license;
     int tcp_send_buffer_bytes;

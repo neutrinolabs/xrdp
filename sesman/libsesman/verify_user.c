@@ -111,8 +111,10 @@ auth_userpass(const char *user, const char *pass,
     if (encr != NULL)
     {
         const char *epass;
+        // GHSA-3rww-h298-82rx : Disallow empty passwords
         if ((epass = crypt(pass, encr)) != NULL &&
-                g_strcmp(encr, epass) == 0)
+                g_strcmp(encr, epass) == 0 &&
+                pass[0] != '\0')
         {
             status = E_SCP_LOGIN_OK;
         }
