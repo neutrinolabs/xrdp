@@ -221,7 +221,8 @@ discover_sessions(const char *restart_dir)
 
         robjs_count = 0;
         robjs[robjs_count++] = g_term_event;
-        (void)session_list_get_wait_objs(robjs, &robjs_count);
+        (void)session_list_get_wait_objs(robjs, &robjs_count,
+                                         sizeof(robjs) / sizeof(robjs[0]));
 
         timeout = MAX_DISCOVERY_WAIT_TIME - elapsed; // > 0
         if (g_obj_wait(robjs, robjs_count, NULL, 0, timeout) != 0)

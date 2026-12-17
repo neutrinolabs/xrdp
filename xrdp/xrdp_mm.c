@@ -578,10 +578,14 @@ xrdp_mm_process_rail_create_window(struct xrdp_mm *self, struct stream *s)
     int title_bytes;
     int index;
     int bytes;
-    int rv;
+    int rv = 1;
     struct rail_window_state_order rwso;
 
     g_memset(&rwso, 0, sizeof(rwso));
+    if (!s_check_rem_and_log(s, 4 * 5 + 2, "Parsing RAIL create window"))
+    {
+        return 1;
+    }
     in_uint32_le(s, window_id);
 
     LOG(LOG_LEVEL_DEBUG, "xrdp_mm_process_rail_create_window: 0x%8.8x", window_id);
@@ -593,9 +597,22 @@ xrdp_mm_process_rail_create_window(struct xrdp_mm *self, struct stream *s)
     in_uint16_le(s, title_bytes);
     if (title_bytes > 0)
     {
+        if (!s_check_rem_and_log(s, title_bytes,
+                                 "Parsing RAIL create window title"))
+        {
+            goto done;
+        }
         rwso.title_info = g_new(char, title_bytes + 1);
+        if (rwso.title_info == NULL)
+        {
+            goto done;
+        }
         in_uint8a(s, rwso.title_info, title_bytes);
         rwso.title_info[title_bytes] = 0;
+    }
+    if (!s_check_rem_and_log(s, 4 * 12 + 2, "Parsing RAIL create window"))
+    {
+        goto done;
     }
     in_uint32_le(s, rwso.client_offset_x);
     in_uint32_le(s, rwso.client_offset_y);
@@ -612,8 +629,17 @@ xrdp_mm_process_rail_create_window(struct xrdp_mm *self, struct stream *s)
     in_uint16_le(s, rwso.num_window_rects);
     if (rwso.num_window_rects > 0)
     {
+        if (!s_check_rem_and_log(s, rwso.num_window_rects * 8,
+                                 "Parsing RAIL create window rects"))
+        {
+            goto done;
+        }
         bytes = sizeof(struct rail_window_rect) * rwso.num_window_rects;
         rwso.window_rects = (struct rail_window_rect *)g_malloc(bytes, 0);
+        if (rwso.window_rects == NULL)
+        {
+            goto done;
+        }
         for (index = 0; index < rwso.num_window_rects; index++)
         {
             in_uint16_le(s, rwso.window_rects[index].left);
@@ -622,13 +648,26 @@ xrdp_mm_process_rail_create_window(struct xrdp_mm *self, struct stream *s)
             in_uint16_le(s, rwso.window_rects[index].bottom);
         }
     }
+    if (!s_check_rem_and_log(s, 4 * 2 + 2, "Parsing RAIL create window"))
+    {
+        goto done;
+    }
     in_uint32_le(s, rwso.visible_offset_x);
     in_uint32_le(s, rwso.visible_offset_y);
     in_uint16_le(s, rwso.num_visibility_rects);
     if (rwso.num_visibility_rects > 0)
     {
+        if (!s_check_rem_and_log(s, rwso.num_visibility_rects * 8,
+                                 "Parsing RAIL create window visibility rects"))
+        {
+            goto done;
+        }
         bytes = sizeof(struct rail_window_rect) * rwso.num_visibility_rects;
         rwso.visibility_rects = (struct rail_window_rect *)g_malloc(bytes, 0);
+        if (rwso.visibility_rects == NULL)
+        {
+            goto done;
+        }
         for (index = 0; index < rwso.num_visibility_rects; index++)
         {
             in_uint16_le(s, rwso.visibility_rects[index].left);
@@ -636,6 +675,10 @@ xrdp_mm_process_rail_create_window(struct xrdp_mm *self, struct stream *s)
             in_uint16_le(s, rwso.visibility_rects[index].right);
             in_uint16_le(s, rwso.visibility_rects[index].bottom);
         }
+    }
+    if (!s_check_rem_and_log(s, 4, "Parsing RAIL create window flags"))
+    {
+        goto done;
     }
     in_uint32_le(s, flags);
     rv = libxrdp_orders_init(self->wm->session);
@@ -647,6 +690,7 @@ xrdp_mm_process_rail_create_window(struct xrdp_mm *self, struct stream *s)
     {
         rv = libxrdp_orders_send(self->wm->session);
     }
+done:
     g_free(rwso.title_info);
     g_free(rwso.window_rects);
     g_free(rwso.visibility_rects);
@@ -737,6 +781,10 @@ xrdp_mm_process_rail_destroy_window(struct xrdp_mm *self, struct stream *s)
     int window_id;
     int rv;
 
+    if (!s_check_rem_and_log(s, 4, "Parsing RAIL destroy window"))
+    {
+        return 1;
+    }
     in_uint32_le(s, window_id);
     LOG(LOG_LEVEL_DEBUG, "xrdp_mm_process_rail_destroy_window 0x%8.8x", window_id);
     rv = libxrdp_orders_init(self->wm->session);
@@ -763,6 +811,10 @@ xrdp_mm_process_rail_show_window(struct xrdp_mm *self, struct stream *s)
     struct rail_window_state_order rwso;
 
     g_memset(&rwso, 0, sizeof(rwso));
+    if (!s_check_rem_and_log(s, 12, "Parsing RAIL show window"))
+    {
+        return 1;
+    }
     in_uint32_le(s, window_id);
     in_uint32_le(s, flags);
     in_uint32_le(s, rwso.show_state);
@@ -1212,6 +1264,12 @@ xrdp_mm_egfx_caps_advertise(void *user, int caps_count,
 
     LOG(LOG_LEVEL_INFO, "xrdp_mm_egfx_caps_advertise:");
     self = (struct xrdp_mm *) user;
+    if (self->egfx_up)
+    {
+        LOG(LOG_LEVEL_WARNING, "xrdp_mm_egfx_caps_advertise: "
+            "ignoring repeated RDPGFX_CAPS_ADVERTISE_PDU");
+        return 0;
+    }
     screen = self->wm->screen;
     if (screen->data == NULL)
     {
@@ -1322,6 +1380,7 @@ xrdp_mm_egfx_caps_advertise(void *user, int caps_count,
             error, self->wm->client_info->display_sizes.monitorCount);
         self->egfx_up = 1;
         xrdp_mm_egfx_create_surfaces(self);
+        xrdp_encoder_delete(self->encoder);
         self->encoder = xrdp_encoder_create(self);
         xrdp_mm_egfx_invalidate_wm_screen(self);
 
@@ -1853,6 +1912,7 @@ process_display_control_monitor_layout_data(struct xrdp_wm *wm)
             {
                 xrdp_mm_egfx_create_surfaces(mm);
             }
+            xrdp_encoder_delete(mm->encoder);
             mm->encoder = xrdp_encoder_create(mm);
 
             // Ack all frames to speed up resize.
@@ -2745,9 +2805,11 @@ xrdp_mm_process_channel_data(struct xrdp_mm *self, tbus param1, tbus param2,
         int total_length = param4;
 
         // Check passed-in lengths
-        if (length > 65535)
+        if (length < 0 || length > 65535)
         {
-            LOG(LOG_LEVEL_ERROR, "xrdp_mm_process_channel_data(): length overflow");
+            LOG(LOG_LEVEL_ERROR,
+                "xrdp_mm_process_channel_data(): length %d out of range",
+                length);
             return 1;
         }
 
