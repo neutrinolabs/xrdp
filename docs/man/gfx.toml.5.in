@@ -15,6 +15,9 @@ The file contains following sections:
 \fB[codec]\fR \- configure preferred codec and encoders for \fBxrdp\fR(8).
 
 .TP
+\fB[bulk]\fR \- configure RDP8 bulk compression for \fBxrdp\fR(8).
+
+.TP
 \fB[x264]\fR \- parameters for x264 encoder.
 
 .TP
@@ -42,6 +45,27 @@ enabled at compile time. If only one H.264 encoder is enabled, the encoder
 will be used regardless the value of this parameter. Defaults to \fB"x264"\fR
 if not specified or if an invalid encoder is specified. The encoder name is
 case-insensitive.
+
+.SH "BULK"
+\fB[bulk]\fR section defines settings for RDP8 bulk compression on the graphics
+pipeline. The options to be specified in this section are the following:
+
+.TP
+\fBenabled\fR = \fI<boolean>\fR
+Enable or disable RDP8 bulk compression. Defaults to \fBfalse\fR if not
+specified.
+
+.TP
+\fBskip_codec\fR = \fI<array>\fR
+List of EGFX bitmap codecs whose payloads should be recorded in the bulk
+history buffer without attempting bulk compression (typically codecs that are
+already entropy-coded). Strings in the array are case-insensitive. Supported
+values are \fB"UNCOMPRESSED"\fR, \fB"CAVIDEO"\fR, \fB"CLEARCODEC"\fR,
+\fB"CAPROGRESSIVE"\fR, \fB"PLANAR"\fR, \fB"AVC420"\fR, \fB"ALPHA"\fR,
+\fB"CAPROGRESSIVE_V2"\fR, \fB"AVC444"\fR, and \fB"AVC444V2"\fR.
+Defaults to \fB[ "CAVIDEO", "CAPROGRESSIVE", "AVC420", "CAPROGRESSIVE_V2",
+"AVC444", "AVC444V2" ]\fR if not specified. Specify \fB[]\fR to attempt bulk
+compression on all codecs.
 
 .SH "X264"
 \fB[x264]\fR section defines encoding parameters that will be passed to

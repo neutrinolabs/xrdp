@@ -111,6 +111,8 @@ if [ -z "$CPPCHECK_FLAGS" ]; then
                     -I . \
                     -I common \
                     -I libipm \
+                    -I libbulk/include \
+                    -I libbulk/src \
                     -I libpainter/include \
                     -I librfxcodec/include \
                     -I librfxcodec/src \

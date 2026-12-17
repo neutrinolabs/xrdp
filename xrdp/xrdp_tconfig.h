@@ -71,9 +71,24 @@ struct xrdp_tconfig_gfx_codec_order
     unsigned short codec_count;
 };
 
+#define XTC_BULK_SKIP_CODEC_DEFAULT \
+    ((1u << 0x0003) | /* CAVIDEO */ \
+     (1u << 0x0009) | /* CAPROGRESSIVE */ \
+     (1u << 0x000B) | /* AVC420 */ \
+     (1u << 0x000D) | /* CAPROGRESSIVE_V2 */ \
+     (1u << 0x000E) | /* AVC444 */ \
+     (1u << 0x000F))  /* AVC444V2 */
+
+struct xrdp_tconfig_gfx_bulk
+{
+    bool_t enabled;
+    unsigned int skip_codec_mask;
+};
+
 struct xrdp_tconfig_gfx
 {
     struct xrdp_tconfig_gfx_codec_order codec;
+    struct xrdp_tconfig_gfx_bulk bulk;
     enum xrdp_tconfig_h264_encoders h264_encoder;
     /* store x264 parameters for each connection type */
     struct xrdp_tconfig_gfx_x264_param x264_param[NUM_CONNECTION_TYPES];

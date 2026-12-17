@@ -7,6 +7,10 @@ order = [ "H.264", "RFX" ]
 # will be used regardless the value of this parameter.
 h264_encoder = "x264"
 
+[bulk]
+enabled = true
+skip_codec = [ "CAVIDEO", "CAPROGRESSIVE", "AVC420", "CAPROGRESSIVE_V2", "AVC444", "AVC444V2" ]
+
 #
 # Configurations for x264
 #
