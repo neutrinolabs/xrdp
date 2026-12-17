@@ -17,6 +17,8 @@
  * limitations under the License.
  */
 
+#include <limits.h>
+
 #include <freerdp/freerdp.h>
 #include <freerdp/codec/bitmap.h>
 
@@ -539,7 +541,12 @@ lxrdp_event(struct mod *mod, int msg, long param1, long param2,
 
                 case 2:
                     /* end */
-                    if (size != (mod->chan_buf_bytes - mod->chan_buf_valid))
+                    if (mod->chan_buf == NULL)
+                    {
+                        LOG(LOG_LEVEL_ERROR,
+                            "WM_CHANNEL_DATA - unexpected end chunk received");
+                    }
+                    else if (size != (mod->chan_buf_bytes - mod->chan_buf_valid))
                     {
                         LOG(LOG_LEVEL_ERROR,
                             "WM_CHANNEL_DATA - bad end fragment size."
@@ -550,8 +557,11 @@ lxrdp_event(struct mod *mod, int msg, long param1, long param2,
                     {
                         g_memcpy(mod->chan_buf + mod->chan_buf_valid, data, size);
                         mod->chan_buf_valid += size;
+                        /* Send the reassembled buffer, whose size was
+                         * set by the start chunk. total_size here comes
+                         * from the end chunk and may differ */
                         mod->inst->SendChannelData(mod->inst, lchid, (tui8 *)(mod->chan_buf),
-                                                   total_size);
+                                                   mod->chan_buf_bytes);
                     }
                     g_free(mod->chan_buf);
                     mod->chan_buf = NULL;
@@ -605,7 +615,12 @@ lxrdp_event(struct mod *mod, int msg, long param1, long param2,
 
                 default:
                     /* middle */
-                    if (size > (mod->chan_buf_bytes - mod->chan_buf_valid))
+                    if (mod->chan_buf == NULL)
+                    {
+                        LOG(LOG_LEVEL_ERROR,
+                            "WM_CHANNEL_DATA - unexpected middle chunk received");
+                    }
+                    else if (size > (mod->chan_buf_bytes - mod->chan_buf_valid))
                     {
                         LOG(LOG_LEVEL_ERROR,
                             "WM_CHANNEL_DATA - oversized middle fragment");
@@ -1405,7 +1420,6 @@ lfreerdp_cache_bitmapV2(rdpContext *context,
 {
     char *dst_data;
     char *dst_data1;
-    int bytes;
     int width;
     int height;
     int id;
@@ -1445,14 +1459,42 @@ lfreerdp_cache_bitmapV2(rdpContext *context,
         return;
     }
 
+    // Check (unsigned) bitmap sizes against [MS-RDPBCGR] limits
+    if (cache_bitmap_v2_order->bitmapWidth >
+            CLIENT_MONITOR_DATA_MAXIMUM_VIRTUAL_DESKTOP_WIDTH ||
+            cache_bitmap_v2_order->bitmapHeight >
+            CLIENT_MONITOR_DATA_MAXIMUM_VIRTUAL_DESKTOP_HEIGHT)
+    {
+        LOG(LOG_LEVEL_ERROR,
+            "lfreerdp_cache_bitmapV2: bad bitmap dimensions %ux%u",
+            cache_bitmap_v2_order->bitmapWidth,
+            cache_bitmap_v2_order->bitmapHeight);
+        return;
+    }
+
     server_bpp = mod->inst->settings->color_depth;
     server_Bpp = (server_bpp + 7) / 8;
     client_bpp = mod->bpp;
 
     width = cache_bitmap_v2_order->bitmapWidth;
     height = cache_bitmap_v2_order->bitmapHeight;
-    bytes = width * height * server_Bpp + 16;
-    dst_data = (char *)g_malloc(bytes, 0);
+
+    if (width > ((INT_MAX - 16) / server_Bpp / height))
+    {
+        // Size would overflow - fake out-of-memory
+        dst_data = NULL;
+    }
+    else
+    {
+        int bytes = width * height * server_Bpp + 16;
+        dst_data = (char *)g_malloc(bytes, 0);
+    }
+    if (dst_data == NULL)
+    {
+        LOG(LOG_LEVEL_ERROR,
+            "lfreerdp_cache_bitmapV2: out of memory");
+        return;
+    }
 
     if (cache_bitmap_v2_order->compressed)
     {
@@ -1751,6 +1793,7 @@ lfreerdp_pointer_new(rdpContext *context,
                                      src, 32, 32, 1, 32 / 8);
     }
     else if (pointer_new->xorBpp >= 8 &&
+             pointer_new->xorBpp <= 32 &&
              pointer_new->colorPtrAttr.width == 32 &&
              pointer_new->colorPtrAttr.height == 32)
     {

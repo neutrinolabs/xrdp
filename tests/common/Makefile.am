@@ -19,6 +19,7 @@ test_common_SOURCES = \
     test_fifo_calls.c \
     test_list_calls.c \
     test_list16_calls.c \
+    test_log.c \
     test_parse.c \
     test_set_int.c \
     test_string_calls.c \

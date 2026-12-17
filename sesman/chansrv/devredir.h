@@ -24,11 +24,15 @@
 #include "irp.h"
 #include "ms-rdpefs.h"
 
+struct vc_dechunker;
+
 int devredir_init(void);
 int devredir_deinit(void);
 
-int devredir_data_in(struct stream *s, int chan_id, int chan_flags,
-                     int length, int total_length);
+int devredir_data_in(struct stream *s,
+                     struct vc_dechunker *dc,
+                     int chan_id, int chan_flags,
+                     int total_length);
 
 int devredir_get_wait_objs(tbus *objs, int *count, int *timeout);
 int devredir_check_wait_objs(void);

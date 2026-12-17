@@ -43,7 +43,6 @@ sbin_PROGRAMS = \
 xrdp_chansrv_SOURCES = \
   chansrv.c \
   chansrv.h \
-  chansrv_common.c \
   chansrv_common.h \
   chansrv_config.c \
   chansrv_config.h \

@@ -110,7 +110,9 @@ xrdp_generate_default_keys()
         [ -e "$privatekey" -a -e "$certificate" ] || \
             openssl req \
                 -x509 \
-                -newkey ed25519 \
+                -newkey ec \
+                -pkeyopt ec_paramgen_curve:P-384 \
+                -sha384 \
                 -noenc \
                 -keyout "$privatekey" \
                 -out "$certificate" \

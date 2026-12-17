@@ -24,11 +24,14 @@
 #include "parse.h"
 #include "log.h"
 
+struct vc_dechunker;
+
 struct chan_item
 {
     int id;
     int flags;
     char name[16];
+    struct vc_dechunker *dc; /**< Used to dechunk incoming channel data */
 };
 
 int

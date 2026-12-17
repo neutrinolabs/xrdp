@@ -26,6 +26,7 @@
 #include "xrdp_login_lvgl.h"
 #include "log.h"
 #include "string_calls.h"
+#include "explicit_bzero.h"
 #include "guid.h"
 #include "ms-rdpedisp.h"
 #include "ms-rdpbcgr.h"
@@ -229,6 +230,7 @@ xrdp_mm_delete(struct xrdp_mm *self)
     trans_delete(self->sesman_trans);
     self->sesman_trans = 0;
     list_delete(self->login_names);
+    list_erase_strings(self->login_values); // Mat contain sensitive info
     list_delete(self->login_values);
     list_delete(self->resize_queue);
     g_free(self->resize_data);
@@ -576,10 +578,14 @@ xrdp_mm_process_rail_create_window(struct xrdp_mm *self, struct stream *s)
     int title_bytes;
     int index;
     int bytes;
-    int rv;
+    int rv = 1;
     struct rail_window_state_order rwso;
 
     g_memset(&rwso, 0, sizeof(rwso));
+    if (!s_check_rem_and_log(s, 4 * 5 + 2, "Parsing RAIL create window"))
+    {
+        return 1;
+    }
     in_uint32_le(s, window_id);
 
     LOG(LOG_LEVEL_DEBUG, "xrdp_mm_process_rail_create_window: 0x%8.8x", window_id);
@@ -591,9 +597,22 @@ xrdp_mm_process_rail_create_window(struct xrdp_mm *self, struct stream *s)
     in_uint16_le(s, title_bytes);
     if (title_bytes > 0)
     {
+        if (!s_check_rem_and_log(s, title_bytes,
+                                 "Parsing RAIL create window title"))
+        {
+            goto done;
+        }
         rwso.title_info = g_new(char, title_bytes + 1);
+        if (rwso.title_info == NULL)
+        {
+            goto done;
+        }
         in_uint8a(s, rwso.title_info, title_bytes);
         rwso.title_info[title_bytes] = 0;
+    }
+    if (!s_check_rem_and_log(s, 4 * 12 + 2, "Parsing RAIL create window"))
+    {
+        goto done;
     }
     in_uint32_le(s, rwso.client_offset_x);
     in_uint32_le(s, rwso.client_offset_y);
@@ -610,8 +629,17 @@ xrdp_mm_process_rail_create_window(struct xrdp_mm *self, struct stream *s)
     in_uint16_le(s, rwso.num_window_rects);
     if (rwso.num_window_rects > 0)
     {
+        if (!s_check_rem_and_log(s, rwso.num_window_rects * 8,
+                                 "Parsing RAIL create window rects"))
+        {
+            goto done;
+        }
         bytes = sizeof(struct rail_window_rect) * rwso.num_window_rects;
         rwso.window_rects = (struct rail_window_rect *)g_malloc(bytes, 0);
+        if (rwso.window_rects == NULL)
+        {
+            goto done;
+        }
         for (index = 0; index < rwso.num_window_rects; index++)
         {
             in_uint16_le(s, rwso.window_rects[index].left);
@@ -620,13 +648,26 @@ xrdp_mm_process_rail_create_window(struct xrdp_mm *self, struct stream *s)
             in_uint16_le(s, rwso.window_rects[index].bottom);
         }
     }
+    if (!s_check_rem_and_log(s, 4 * 2 + 2, "Parsing RAIL create window"))
+    {
+        goto done;
+    }
     in_uint32_le(s, rwso.visible_offset_x);
     in_uint32_le(s, rwso.visible_offset_y);
     in_uint16_le(s, rwso.num_visibility_rects);
     if (rwso.num_visibility_rects > 0)
     {
+        if (!s_check_rem_and_log(s, rwso.num_visibility_rects * 8,
+                                 "Parsing RAIL create window visibility rects"))
+        {
+            goto done;
+        }
         bytes = sizeof(struct rail_window_rect) * rwso.num_visibility_rects;
         rwso.visibility_rects = (struct rail_window_rect *)g_malloc(bytes, 0);
+        if (rwso.visibility_rects == NULL)
+        {
+            goto done;
+        }
         for (index = 0; index < rwso.num_visibility_rects; index++)
         {
             in_uint16_le(s, rwso.visibility_rects[index].left);
@@ -634,6 +675,10 @@ xrdp_mm_process_rail_create_window(struct xrdp_mm *self, struct stream *s)
             in_uint16_le(s, rwso.visibility_rects[index].right);
             in_uint16_le(s, rwso.visibility_rects[index].bottom);
         }
+    }
+    if (!s_check_rem_and_log(s, 4, "Parsing RAIL create window flags"))
+    {
+        goto done;
     }
     in_uint32_le(s, flags);
     rv = libxrdp_orders_init(self->wm->session);
@@ -645,6 +690,7 @@ xrdp_mm_process_rail_create_window(struct xrdp_mm *self, struct stream *s)
     {
         rv = libxrdp_orders_send(self->wm->session);
     }
+done:
     g_free(rwso.title_info);
     g_free(rwso.window_rects);
     g_free(rwso.visibility_rects);
@@ -735,6 +781,10 @@ xrdp_mm_process_rail_destroy_window(struct xrdp_mm *self, struct stream *s)
     int window_id;
     int rv;
 
+    if (!s_check_rem_and_log(s, 4, "Parsing RAIL destroy window"))
+    {
+        return 1;
+    }
     in_uint32_le(s, window_id);
     LOG(LOG_LEVEL_DEBUG, "xrdp_mm_process_rail_destroy_window 0x%8.8x", window_id);
     rv = libxrdp_orders_init(self->wm->session);
@@ -761,6 +811,10 @@ xrdp_mm_process_rail_show_window(struct xrdp_mm *self, struct stream *s)
     struct rail_window_state_order rwso;
 
     g_memset(&rwso, 0, sizeof(rwso));
+    if (!s_check_rem_and_log(s, 12, "Parsing RAIL show window"))
+    {
+        return 1;
+    }
     in_uint32_le(s, window_id);
     in_uint32_le(s, flags);
     in_uint32_le(s, rwso.show_state);
@@ -788,15 +842,18 @@ xrdp_mm_process_rail_update_window_text(struct xrdp_mm *self, struct stream *s)
     int flags;
     int rv;
     int window_id;
-    struct rail_window_state_order rwso;
+    struct rail_window_state_order rwso = {0};
 
     LOG(LOG_LEVEL_DEBUG, "xrdp_mm_process_rail_update_window_text:");
+    if (!s_check_rem_and_log(s, 12, "Parsing RAIL update window text header"))
+    {
+        return 1;
+    }
     in_uint32_le(s, window_id);
     in_uint32_le(s, flags);
-    LOG(LOG_LEVEL_DEBUG, "  update window title info: 0x%8.8x", window_id);
-
-    g_memset(&rwso, 0, sizeof(rwso));
     in_uint32_le(s, size); /* title size */
+
+    LOG(LOG_LEVEL_DEBUG, "  update window title info: 0x%8.8x", window_id);
     if (size < 0 || !s_check_rem(s, size))
     {
         LOG(LOG_LEVEL_ERROR, "%s : invalid window text size %d",
@@ -829,30 +886,31 @@ xrdp_mm_process_rail_update_window_text(struct xrdp_mm *self, struct stream *s)
 static int
 xrdp_mm_process_rail_drawing_orders(struct xrdp_mm *self, struct stream *s)
 {
-    int order_type;
-    int rv;
-
-    rv = 0;
-    in_uint32_le(s, order_type);
-
-    switch (order_type)
+    // Check the order_type is present in the stream
+    int rv = !s_check_rem_and_log(s, 4, "Parsing RAIL drawing order_type");
+    if (rv == 0)
     {
-        case 2: /* create_window */
-            xrdp_mm_process_rail_create_window(self, s);
-            break;
-        case 4: /* destroy_window */
-            xrdp_mm_process_rail_destroy_window(self, s);
-            break;
-        case 6: /* show_window */
-            rv = xrdp_mm_process_rail_show_window(self, s);
-            break;
-        case 8: /* update title info */
-            rv = xrdp_mm_process_rail_update_window_text(self, s);
-            break;
-        default:
-            break;
-    }
+        int order_type;
+        in_uint32_le(s, order_type);
 
+        switch (order_type)
+        {
+            case 2: /* create_window */
+                xrdp_mm_process_rail_create_window(self, s);
+                break;
+            case 4: /* destroy_window */
+                xrdp_mm_process_rail_destroy_window(self, s);
+                break;
+            case 6: /* show_window */
+                rv = xrdp_mm_process_rail_show_window(self, s);
+                break;
+            case 8: /* update title info */
+                rv = xrdp_mm_process_rail_update_window_text(self, s);
+                break;
+            default:
+                break;
+        }
+    }
     return rv;
 }
 
@@ -1206,6 +1264,12 @@ xrdp_mm_egfx_caps_advertise(void *user, int caps_count,
 
     LOG(LOG_LEVEL_INFO, "xrdp_mm_egfx_caps_advertise:");
     self = (struct xrdp_mm *) user;
+    if (self->egfx_up)
+    {
+        LOG(LOG_LEVEL_WARNING, "xrdp_mm_egfx_caps_advertise: "
+            "ignoring repeated RDPGFX_CAPS_ADVERTISE_PDU");
+        return 0;
+    }
     screen = self->wm->screen;
     if (screen->data == NULL)
     {
@@ -1316,6 +1380,7 @@ xrdp_mm_egfx_caps_advertise(void *user, int caps_count,
             error, self->wm->client_info->display_sizes.monitorCount);
         self->egfx_up = 1;
         xrdp_mm_egfx_create_surfaces(self);
+        xrdp_encoder_delete(self->encoder);
         self->encoder = xrdp_encoder_create(self);
         xrdp_mm_egfx_invalidate_wm_screen(self);
 
@@ -1569,14 +1634,33 @@ dynamic_monitor_data(struct xrdp_process *id, int chan_id, struct stream *s)
         return error;
     }
 
+    if (!s_check_rem_and_log(s, 4 + 4,
+                             "Parsing DISPLAYCONTROL_HEADER"))
+    {
+        return 1;
+    }
     in_uint32_le(s, msg_type);
     in_uint32_le(s, msg_length);
     LOG_DEVEL(LOG_LEVEL_DEBUG,
               "dynamic_monitor_data: msg_type %d msg_length %d",
               msg_type, msg_length);
 
-    if (msg_type != DISPLAYCONTROL_PDU_TYPE_MONITOR_LAYOUT
-            && msg_length >= 0)
+    // [MS-RDPEDISP] 2.2.1.1 msg_length is the length of the PDU including
+    // the 8 byte header. It cannot be less than 8 bytes, or extend past
+    // the end of the PDU. We'll correct for the header size and check it.
+    msg_length = (msg_length >= 8) ? msg_length - 8 : -1;
+
+    if (msg_length < 0 || msg_length > s_rem(s))
+    {
+        LOG(LOG_LEVEL_ERROR, "Bad length for DISPLAYCONTROL_HEADER");
+        return 1;
+    }
+
+    // Fold the length into the stream, so we can use standard facilities for
+    // checking the PDU fields are present.
+    s->end = s->p + msg_length;
+
+    if (msg_type != DISPLAYCONTROL_PDU_TYPE_MONITOR_LAYOUT)
     {
         // Unsupported message types
         switch (msg_type)
@@ -1594,6 +1678,11 @@ dynamic_monitor_data(struct xrdp_process *id, int chan_id, struct stream *s)
                 break;
         }
         return 0;
+    }
+    if (!s_check_rem_and_log(s, 4,
+                             "Parsing DISPLAYCONTROL_MONITOR_LAYOUT_PDU"))
+    {
+        return 1;
     }
     in_uint32_le(s, monitor_layout_size);
     if (monitor_layout_size != 40)
@@ -1823,6 +1912,7 @@ process_display_control_monitor_layout_data(struct xrdp_wm *wm)
             {
                 xrdp_mm_egfx_create_surfaces(mm);
             }
+            xrdp_encoder_delete(mm->encoder);
             mm->encoder = xrdp_encoder_create(mm);
 
             // Ack all frames to speed up resize.
@@ -2149,7 +2239,7 @@ xrdp_mm_drdynvc_open_response(struct xrdp_process *id, int chan_id,
     struct trans *trans;
     struct stream *s;
     struct xrdp_wm *wm;
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "xrdp_mm_drdynvc_open_response: "
               " chan_id %d creation_status %d",
@@ -2180,7 +2270,7 @@ xrdp_mm_drdynvc_close_response(struct xrdp_process *id, int chan_id)
     struct trans *trans;
     struct stream *s;
     struct xrdp_wm *wm;
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
 
     wm = id->wm;
     trans = wm->mm->chan_trans;
@@ -2208,7 +2298,7 @@ xrdp_mm_drdynvc_data_first(struct xrdp_process *id, int chan_id,
     struct trans *trans;
     struct stream *out_s;
     struct xrdp_wm *wm;
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
     int bytes = s_rem(s);
 
     // Size of PDU sent to chansrv
@@ -2241,7 +2331,7 @@ xrdp_mm_drdynvc_data(struct xrdp_process *id, int chan_id, struct stream *s)
     struct trans *trans;
     struct stream *out_s;
     struct xrdp_wm *wm;
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
     int bytes = s_rem(s);
 
     // Size of PDU sent to chansrv
@@ -2275,7 +2365,7 @@ xrdp_mm_trans_process_drdynvc_channel_open(struct xrdp_mm *self,
     int flags;
     int error;
     int chan_id;
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
     char name[1024 + 1];
     struct xrdp_drdynvc_procs procs;
 
@@ -2300,9 +2390,9 @@ xrdp_mm_trans_process_drdynvc_channel_open(struct xrdp_mm *self,
     }
     in_uint32_le(s, flags);
     in_uint32_le(s, chansrv_chan_id);
-    if (chansrv_chan_id < 0 || chansrv_chan_id > 255)
+    if (chansrv_chan_id >= DRDYNVC_CHANNEL_COUNT)
     {
-        LOG(LOG_LEVEL_ERROR, "Attempting to open invalid chansrv channel %d",
+        LOG(LOG_LEVEL_ERROR, "Attempting to open invalid chansrv channel %u",
             chansrv_chan_id);
         return 1;
     }
@@ -2339,7 +2429,7 @@ static int
 xrdp_mm_trans_process_drdynvc_channel_close(struct xrdp_mm *self,
         struct stream *s)
 {
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
     int chan_id;
     int error;
 
@@ -2348,9 +2438,9 @@ xrdp_mm_trans_process_drdynvc_channel_close(struct xrdp_mm *self,
         return 1;
     }
     in_uint32_le(s, chansrv_chan_id);
-    if (chansrv_chan_id < 0 || chansrv_chan_id > 255)
+    if (chansrv_chan_id >= DRDYNVC_CHANNEL_COUNT)
     {
-        LOG(LOG_LEVEL_ERROR, "Attempting to close invalid chansrv channel %d",
+        LOG(LOG_LEVEL_ERROR, "Attempting to close invalid chansrv channel %u",
             chansrv_chan_id);
         return 1;
     }
@@ -2370,7 +2460,7 @@ static int
 xrdp_mm_trans_process_drdynvc_data_first(struct xrdp_mm *self,
         struct stream *s)
 {
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
     int chan_id;
     int error;
     int data_bytes;
@@ -2382,6 +2472,13 @@ xrdp_mm_trans_process_drdynvc_data_first(struct xrdp_mm *self,
         return 1;
     }
     in_uint32_le(s, chansrv_chan_id);
+    if (chansrv_chan_id >= DRDYNVC_CHANNEL_COUNT)
+    {
+        LOG(LOG_LEVEL_ERROR,
+            "Attempting to send to invalid chansrv channel %u",
+            chansrv_chan_id);
+        return 1;
+    }
     in_uint32_le(s, data_bytes);
     in_uint32_le(s, total_bytes);
     if ((!s_check_rem(s, data_bytes)))
@@ -2405,7 +2502,7 @@ static int
 xrdp_mm_trans_process_drdynvc_data(struct xrdp_mm *self,
                                    struct stream *s)
 {
-    int chansrv_chan_id;
+    uint32_t chansrv_chan_id;
     int chan_id;
     int error;
     int data_bytes;
@@ -2416,6 +2513,13 @@ xrdp_mm_trans_process_drdynvc_data(struct xrdp_mm *self,
         return 1;
     }
     in_uint32_le(s, chansrv_chan_id);
+    if (chansrv_chan_id >= DRDYNVC_CHANNEL_COUNT)
+    {
+        LOG(LOG_LEVEL_ERROR,
+            "Attempting to send to invalid chansrv channel %u",
+            chansrv_chan_id);
+        return 1;
+    }
     in_uint32_le(s, data_bytes);
     if ((!s_check_rem(s, data_bytes)))
     {
@@ -2701,9 +2805,11 @@ xrdp_mm_process_channel_data(struct xrdp_mm *self, tbus param1, tbus param2,
         int total_length = param4;
 
         // Check passed-in lengths
-        if (length > 65535)
+        if (length < 0 || length > 65535)
         {
-            LOG(LOG_LEVEL_ERROR, "xrdp_mm_process_channel_data(): length overflow");
+            LOG(LOG_LEVEL_ERROR,
+                "xrdp_mm_process_channel_data(): length %d out of range",
+                length);
             return 1;
         }
 
@@ -2713,8 +2819,8 @@ xrdp_mm_process_channel_data(struct xrdp_mm *self, tbus param1, tbus param2,
             return 1;
         }
 
-        // Size of PDU sent to chansrv
-        int pdu_size = 8 + 8 + 2 + 2 + 2 + 4 + length;
+        // Size of PDU sent to chansrv (process_message_channel_data())
+        int pdu_size = 8 + 8 + 2 + 2 + 4 + length;
 
         struct stream *s = trans_get_out_s(self->chan_trans, pdu_size);
         if (s != 0)
@@ -2725,8 +2831,8 @@ xrdp_mm_process_channel_data(struct xrdp_mm *self, tbus param1, tbus param2,
             out_uint32_le(s, pdu_size - 8);
             out_uint16_le(s, id);
             out_uint16_le(s, flags);
-            out_uint16_le(s, length);
             out_uint32_le(s, total_length);
+            // Caller works out 'length' value from incoming stream length
             out_uint8a(s, data, length);
             s_mark_end(s);
             rv = trans_force_write(self->chan_trans);
@@ -3078,7 +3184,7 @@ parse_chansrvport(const char *value, char dest[], int dest_size, int uid)
 
         g_snprintf(dest, dest_size, XRDP_CHANSRV_STR, uid, dstr);
     }
-    else
+    else if (dest != NULL && dest_size > 0)
     {
         strlcpy(dest, value, dest_size);
     }
