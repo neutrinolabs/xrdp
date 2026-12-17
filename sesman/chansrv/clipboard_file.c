@@ -68,6 +68,10 @@ static int g_file_request_sent_type = 0;
 /* number of seconds from 1 Jan. 1601 00:00 to 1 Jan 1970 00:00 UTC */
 #define CB_EPOCH_DIFF 11644473600LL
 
+/* Largest cbRequested we will honour in a CLIPRDR_FILECONTENTS_REQUEST
+ * for FILECONTENTS_RANGE. Larger requests get a failure response */
+#define CB_MAX_FILECONTENTS_RANGE_BYTES (32 * 1024 * 1024)
+
 /*****************************************************************************/
 #if 0
 static tui64
@@ -121,6 +125,94 @@ decode_rfc3986(const char *rfc3986, int len)
     }
 
     return result;
+}
+
+/**
+ * Checks whether a character must be percent-encoded in a file URI path
+ *
+ * Everything apart from RFC3986 unreserved characters and the '/'
+ * path separator is encoded.
+ */
+static int
+rfc3986_must_encode(unsigned char c)
+{
+    /* Don't use isalnum() - it depends on the locale */
+    return !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+             (c >= '0' && c <= '9') ||
+             c == '-' || c == '.' || c == '_' || c == '~' || c == '/');
+}
+
+/**
+ * Returns the length of a path when percent-encoded for use in
+ * a file URI (RFC8089)
+ */
+static int
+rfc3986_encoded_length(const char *path)
+{
+    const unsigned char *p;
+    int len = 0;
+    for (p = (const unsigned char *)path; *p != '\0'; ++p)
+    {
+        len += rfc3986_must_encode(*p) ? 3 : 1;
+    }
+    return len;
+}
+
+/**
+ * Percent-encodes a path for use in a file URI (RFC8089)
+ *
+ * The output buffer must be at least rfc3986_encoded_length(path) + 1
+ * bytes long. The output is terminated.
+ *
+ * @return Pointer to the terminator in the output buffer
+ */
+static char *
+rfc3986_encode(char *dest, const char *path)
+{
+    static const char hexdigits[] = "0123456789ABCDEF";
+    const unsigned char *p;
+    for (p = (const unsigned char *)path; *p != '\0'; ++p)
+    {
+        if (rfc3986_must_encode(*p))
+        {
+            *dest++ = '%';
+            *dest++ = hexdigits[*p >> 4];
+            *dest++ = hexdigits[*p & 0xf];
+        }
+        else
+        {
+            *dest++ = *p;
+        }
+    }
+    *dest = '\0';
+    return dest;
+}
+
+/**
+ * Checks a file name from a CLIPRDR_FILEDESCRIPTOR can be used as the
+ * name of a single entry in the clipboard directory, and in a file list.
+ *
+ * Path separators, control characters and the names "." and ".." are
+ * not allowed.
+ */
+static int
+is_valid_clip_file_name(const char *name)
+{
+    const unsigned char *p;
+
+    if (name[0] == '\0' || g_strcmp(name, ".") == 0 ||
+            g_strcmp(name, "..") == 0)
+    {
+        return 0;
+    }
+    for (p = (const unsigned char *)name; *p != '\0'; ++p)
+    {
+        if (*p < 0x20 || *p == 0x7f || *p == '/' || *p == '\\')
+        {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 /**
@@ -493,7 +585,8 @@ clipboard_request_file_size(int stream_id, int lindex)
 /* send a chunk of the file from server to client */
 static int
 clipboard_send_file_data(int streamId, int lindex,
-                         int nPositionLow, int cbRequested)
+                         int nPositionLow, int nPositionHigh,
+                         int cbRequested)
 {
     struct stream *s;
     int size;
@@ -502,6 +595,23 @@ clipboard_send_file_data(int streamId, int lindex,
     char full_fn[256];
     struct cb_file_info *cfi;
 
+    /* File offsets and sizes are limited to 31 bits here */
+    if (nPositionHigh != 0 || nPositionLow < 0)
+    {
+        LOG(LOG_LEVEL_ERROR, "clipboard_send_file_data: "
+            "unsupported file position 0x%8.8x%8.8x",
+            nPositionHigh, nPositionLow);
+        clipboard_send_filecontents_response_fail(streamId);
+        return 1;
+    }
+    if (cbRequested < 0 || cbRequested > CB_MAX_FILECONTENTS_RANGE_BYTES)
+    {
+        LOG(LOG_LEVEL_ERROR, "clipboard_send_file_data: "
+            "bad request size %d (max %d)",
+            cbRequested, CB_MAX_FILECONTENTS_RANGE_BYTES);
+        clipboard_send_filecontents_response_fail(streamId);
+        return 1;
+    }
     if (g_files_list == 0)
     {
         LOG_DEVEL(LOG_LEVEL_ERROR, "clipboard_send_file_data: error g_files_list is nil");
@@ -616,6 +726,7 @@ clipboard_process_file_request(struct stream *s, int clip_msg_status)
     int lindex;
     int dwFlags;
     int nPositionLow;
+    int nPositionHigh;
     int cbRequested;
     //int clipDataId;
 
@@ -629,7 +740,7 @@ clipboard_process_file_request(struct stream *s, int clip_msg_status)
     in_uint32_le(s, lindex);
     in_uint32_le(s, dwFlags);
     in_uint32_le(s, nPositionLow);
-    in_uint8s(s, 4); /* nPositionHigh */
+    in_uint32_le(s, nPositionHigh);
     in_uint32_le(s, cbRequested);
     //if (s_check_rem(s, 4))
     //{
@@ -641,7 +752,8 @@ clipboard_process_file_request(struct stream *s, int clip_msg_status)
     }
     if (dwFlags & CB_FILECONTENTS_RANGE)
     {
-        clipboard_send_file_data(streamId, lindex, nPositionLow, cbRequested);
+        clipboard_send_file_data(streamId, lindex, nPositionLow,
+                                 nPositionHigh, cbRequested);
     }
     return 0;
 }
@@ -743,6 +855,8 @@ clipboard_c2s_in_files(struct stream *s, char *file_list, int file_list_size,
     char *ptr;
     char *last; /* Last writeable char in buffer */
     int dropped_files = 0; /* # files we can't add to buffer */
+    /* A non-empty prefix (e.g. "file://") means we're making URIs */
+    int is_uri_list = (fprefix[0] != '\0');
 
     if (file_list_size < 1)
     {
@@ -780,6 +894,12 @@ clipboard_c2s_in_files(struct stream *s, char *file_list, int file_list_size,
                 "directory not supported [%s]", cfd.cFileName);
             continue;
         }
+        if (!is_valid_clip_file_name(cfd.cFileName))
+        {
+            LOG(LOG_LEVEL_WARNING, "clipboard_c2s_in_files: skipping "
+                "file with unsupported name (index %d)", lindex);
+            continue;
+        }
 
         /* Have we already run out of room in the list? */
         if (dropped_files > 0)
@@ -791,9 +911,17 @@ clipboard_c2s_in_files(struct stream *s, char *file_list, int file_list_size,
         /* Room for this file? */
         str_len = (ptr == file_list) ? 0 : 1; /* Delimiter */
         str_len += g_strlen(fprefix); /* e.g. "file://" */
-        str_len += g_strlen(g_fuse_clipboard_path);
         str_len += 1; /* '/' */
-        str_len += g_strlen(cfd.cFileName);
+        if (is_uri_list)
+        {
+            str_len += rfc3986_encoded_length(g_fuse_clipboard_path);
+            str_len += rfc3986_encoded_length(cfd.cFileName);
+        }
+        else
+        {
+            str_len += g_strlen(g_fuse_clipboard_path);
+            str_len += g_strlen(cfd.cFileName);
+        }
         if (str_len > (last - ptr))
         {
             dropped_files += 1;
@@ -816,14 +944,23 @@ clipboard_c2s_in_files(struct stream *s, char *file_list, int file_list_size,
         g_strcpy(ptr, fprefix);
         ptr += str_len;
 
-        str_len = g_strlen(g_fuse_clipboard_path);
-        g_strcpy(ptr, g_fuse_clipboard_path);
-        ptr += str_len;
-        *ptr++ = '/';
+        if (is_uri_list)
+        {
+            ptr = rfc3986_encode(ptr, g_fuse_clipboard_path);
+            *ptr++ = '/';
+            ptr = rfc3986_encode(ptr, cfd.cFileName);
+        }
+        else
+        {
+            str_len = g_strlen(g_fuse_clipboard_path);
+            g_strcpy(ptr, g_fuse_clipboard_path);
+            ptr += str_len;
+            *ptr++ = '/';
 
-        str_len = g_strlen(cfd.cFileName);
-        g_strcpy(ptr, cfd.cFileName);
-        ptr += str_len;
+            str_len = g_strlen(cfd.cFileName);
+            g_strcpy(ptr, cfd.cFileName);
+            ptr += str_len;
+        }
     }
     *ptr = '\0';
 

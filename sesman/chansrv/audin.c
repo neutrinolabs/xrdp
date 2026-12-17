@@ -47,6 +47,11 @@
 #define AUDIN_NAME "AUDIO_INPUT"
 #define AUDIN_FLAGS  1 /* WTS_CHANNEL_OPTION_DYNAMIC */
 
+/* Limit on the audio data queued for the sound server. This is about
+ * six seconds of 44.1 kHz 16-bit stereo PCM. Data received while the
+ * queue is full is dropped */
+#define AUDIN_MAX_BYTES_IN_FIFO (1024 * 1024)
+
 extern struct fifo *g_in_fifo; /* in sound.c */
 extern int g_bytes_in_fifo; /* in sound.c */
 
@@ -77,6 +82,7 @@ static struct xr_wave_format_ex g_pcm_44100 =
 
 static struct chansrv_drdynvc_procs g_audin_info;
 static int g_audin_chanid;
+static int g_fifo_full_logged = 0; /* Set when a full input queue is logged */
 
 static struct xr_wave_format_ex *g_server_formats[] =
 {
@@ -370,6 +376,18 @@ audin_process_data(int chan_id, struct stream *s)
     data_bytes = (int) (s->end - s->p);
     LOG_DEVEL(LOG_LEVEL_DEBUG, "audin_process_data: data_bytes %d", data_bytes);
 
+    if (data_bytes > AUDIN_MAX_BYTES_IN_FIFO - g_bytes_in_fifo)
+    {
+        if (!g_fifo_full_logged)
+        {
+            LOG(LOG_LEVEL_WARNING, "audin_process_data: input queue is full "
+                "(%d bytes), dropping audio input data", g_bytes_in_fifo);
+            g_fifo_full_logged = 1;
+        }
+        return 0;
+    }
+    g_fifo_full_logged = 0;
+
     xstream_new(ls, data_bytes);
     g_memcpy(ls->data, s->p, data_bytes);
     ls->p += data_bytes;
@@ -500,6 +518,7 @@ audin_start(void)
     /* if there is any data in FIFO, discard it */
     fifo_clear(g_in_fifo, NULL);
     g_bytes_in_fifo = 0;
+    g_fifo_full_logged = 0;
 
     error = chansrv_drdynvc_open(AUDIN_NAME, AUDIN_FLAGS,
                                  &g_audin_info, /* callback functions */
