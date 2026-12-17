@@ -1212,6 +1212,12 @@ xrdp_mm_egfx_caps_advertise(void *user, int caps_count,
 
     LOG(LOG_LEVEL_INFO, "xrdp_mm_egfx_caps_advertise:");
     self = (struct xrdp_mm *) user;
+    if (self->egfx_up)
+    {
+        LOG(LOG_LEVEL_WARNING, "xrdp_mm_egfx_caps_advertise: "
+            "ignoring repeated RDPGFX_CAPS_ADVERTISE_PDU");
+        return 0;
+    }
     screen = self->wm->screen;
     if (screen->data == NULL)
     {
@@ -1322,6 +1328,7 @@ xrdp_mm_egfx_caps_advertise(void *user, int caps_count,
             error, self->wm->client_info->display_sizes.monitorCount);
         self->egfx_up = 1;
         xrdp_mm_egfx_create_surfaces(self);
+        xrdp_encoder_delete(self->encoder);
         self->encoder = xrdp_encoder_create(self);
         xrdp_mm_egfx_invalidate_wm_screen(self);
 
@@ -1853,6 +1860,7 @@ process_display_control_monitor_layout_data(struct xrdp_wm *wm)
             {
                 xrdp_mm_egfx_create_surfaces(mm);
             }
+            xrdp_encoder_delete(mm->encoder);
             mm->encoder = xrdp_encoder_create(mm);
 
             // Ack all frames to speed up resize.
