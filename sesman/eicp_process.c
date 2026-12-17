@@ -83,8 +83,19 @@ process_sys_login_response(struct scp_list_item *sli)
             {
                 sli->client_trans->trans_data_in = sesman_scp_data_in;
                 sli->client_trans->callback_data = (void *)sli;
+                char *username = NULL;
+
                 sli->login_state = E_SLI_LOGIN_SYS;
                 sli->uid = uid;
+                /* sesexec allows login retries, so the user who logged in
+                 * may not be the one named in the first request */
+                if (g_getuser_info_by_uid(uid, &username,
+                                          NULL, NULL, NULL, NULL) == 0 &&
+                        username != NULL)
+                {
+                    g_free(sli->username);
+                    sli->username = username;
+                }
                 // For system logins, don't allow admin access
                 //sli->is_admin = access_login_mng_allowed(&g_cfg->sec,
                 //                sli->username);

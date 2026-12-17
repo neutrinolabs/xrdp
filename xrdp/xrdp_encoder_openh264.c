@@ -273,7 +273,10 @@ xrdp_encoder_openh264_encode(void *handle, int session, int left, int top,
                 src8a = src8; /* uv */
                 dst8b = dst8; /* u */
                 dst8c = dst8a; /* v */
-                for (jndex = 0; jndex < cx; jndex += 2)
+                /* Each u/v pair covers two pixels. The last pair of a
+                 * source row with an odd width has no v byte */
+                for (jndex = 0; (jndex < cx) && (x + jndex + 1 < twidth);
+                        jndex += 2)
                 {
                     *(dst8b++) = *(src8a++); /* u */
                     *(dst8c++) = *(src8a++); /* v */

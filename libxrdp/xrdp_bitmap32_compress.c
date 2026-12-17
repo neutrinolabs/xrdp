@@ -38,21 +38,21 @@ fsplit3(char *in_data, int start_line, int width, int e,
         char *r_data, char *g_data, char *b_data)
 {
 #if defined(L_ENDIAN)
-    int rp;
-    int gp;
-    int bp;
+    unsigned int rp;
+    unsigned int gp;
+    unsigned int bp;
 #endif
     int index;
     int out_index;
-    int pixel;
+    unsigned int pixel;
     int cy;
-    int *ptr32;
+    unsigned int *ptr32;
 
     cy = 0;
     out_index = 0;
     while (start_line >= 0)
     {
-        ptr32 = (int *) (in_data + start_line * width * 4);
+        ptr32 = (unsigned int *) (in_data + start_line * width * 4);
         index = 0;
 #if defined(L_ENDIAN)
         while (index + 4 <= width)
@@ -77,9 +77,9 @@ fsplit3(char *in_data, int start_line, int width, int e,
             rp |= (pixel <<  8) & 0xff000000;
             gp |= (pixel << 16) & 0xff000000;
             bp |= (pixel << 24) & 0xff000000;
-            *((int *)(r_data + out_index)) = rp;
-            *((int *)(g_data + out_index)) = gp;
-            *((int *)(b_data + out_index)) = bp;
+            *((unsigned int *)(r_data + out_index)) = rp;
+            *((unsigned int *)(g_data + out_index)) = gp;
+            *((unsigned int *)(b_data + out_index)) = bp;
             out_index += 4;
             index += 4;
         }
@@ -118,22 +118,22 @@ fsplit4(char *in_data, int start_line, int width, int e,
         char *a_data, char *r_data, char *g_data, char *b_data)
 {
 #if defined(L_ENDIAN)
-    int ap;
-    int rp;
-    int gp;
-    int bp;
+    unsigned int ap;
+    unsigned int rp;
+    unsigned int gp;
+    unsigned int bp;
 #endif
     int index;
     int out_index;
-    int pixel;
+    unsigned int pixel;
     int cy;
-    int *ptr32;
+    unsigned int *ptr32;
 
     cy = 0;
     out_index = 0;
     while (start_line >= 0)
     {
-        ptr32 = (int *) (in_data + start_line * width * 4);
+        ptr32 = (unsigned int *) (in_data + start_line * width * 4);
         index = 0;
 #if defined(L_ENDIAN)
         while (index + 4 <= width)
@@ -162,10 +162,10 @@ fsplit4(char *in_data, int start_line, int width, int e,
             rp |= (pixel <<  8) & 0xff000000;
             gp |= (pixel << 16) & 0xff000000;
             bp |= (pixel << 24) & 0xff000000;
-            *((int *)(a_data + out_index)) = ap;
-            *((int *)(r_data + out_index)) = rp;
-            *((int *)(g_data + out_index)) = gp;
-            *((int *)(b_data + out_index)) = bp;
+            *((unsigned int *)(a_data + out_index)) = ap;
+            *((unsigned int *)(r_data + out_index)) = rp;
+            *((unsigned int *)(g_data + out_index)) = gp;
+            *((unsigned int *)(b_data + out_index)) = bp;
             out_index += 4;
             index += 4;
         }

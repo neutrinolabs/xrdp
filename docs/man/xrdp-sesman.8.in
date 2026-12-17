@@ -79,6 +79,8 @@ Set before the session is opened, so PAM session modules can read it with
 \fBxrdp\fR negotiated with the client when the session was created:
 \fIh264\fR, \fIrfx\fR or \fIjpeg\fR. It is not set for other clients,
 or for sessions started with \fBxrdp\-sesrun\fR.
+The choice is made by the client (or by a local process that requests
+the session), so use it to pick resources, not to grant access.
 A PAM module could, for example, set \fBXRDP_XORG_CONFIG\fR to start the
 X server without a GPU for a client that only uses RemoteFX, which is
 encoded on the CPU.
