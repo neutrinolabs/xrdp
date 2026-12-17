@@ -169,6 +169,14 @@ jobs:
         # upgraded, and fails if the snap store does not answer in time.
         # The build does not need snap, so remove it before the upgrade.
         uses: ading2210/gh-actions-remove-snap@80b81e1957f64dfd4c6f860cd4eaf68c1252fc58 # v1.0.0
+      - name: Don't start services during package upgrades
+        # The runner image has services installed (e.g. php8.5-fpm) whose
+        # maintainer scripts restart them when they are upgraded. That can
+        # fail on the runner, which stops the upgrade. The build needs none
+        # of them, so tell invoke-rc.d not to start or restart anything.
+        run: |
+          printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d
+          sudo chmod 755 /usr/sbin/policy-rc.d
       - name: "Install Dependencies"
         # See https://github.com/actions/runner-images/issues/7192
         run: |
