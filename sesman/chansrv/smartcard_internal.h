@@ -50,6 +50,10 @@
 #define SCARD_RESET_CARD            0x00000001 /* reset smart card        */
 #define SCARD_UNPOWER_CARD          0x00000002 /* turn off and reset card */
 
+/* return codes, see [MS-ERREF] 2.1 */
+#define SCARD_F_INTERNAL_ERROR      0x80100001
+#define SCARD_E_INSUFFICIENT_BUFFER 0x80100008
+
 struct xrdp_scard_io_request
 {
     tui32 dwProtocol;
