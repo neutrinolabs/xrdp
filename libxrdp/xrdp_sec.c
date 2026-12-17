@@ -2174,6 +2174,12 @@ xrdp_sec_process_mcs_data_channels(struct xrdp_sec *self, struct stream *s)
         LOG(LOG_LEVEL_DEBUG, "All channels are disabled by configuration");
         return 0;
     }
+    if (self->mcs_layer->channel_list->count > 0)
+    {
+        LOG(LOG_LEVEL_ERROR, "[MS-RDPBCGR] Protocol error: "
+            "duplicate TS_UD_CS_NET received");
+        return 1;
+    }
     if (!s_check_rem_and_log(s, 4, "Parsing [MS-RDPBCGR] TS_UD_CS_NET"))
     {
         return 1;
