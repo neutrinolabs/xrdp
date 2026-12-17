@@ -43,6 +43,9 @@ setup(void)
     mcs_layer = (struct xrdp_mcs *)g_malloc(sizeof(struct xrdp_mcs), 1);
 
     rdp_layer->client_info.channels_allowed = 1;
+    /* These tests send no TS_UD_CS_CORE, which would set the colour
+     * depth. xrdp_sec_process_mcs_data() rejects an unusable one */
+    rdp_layer->client_info.bpp = 16;
     sec_layer->rdp_layer = rdp_layer;
     sec_layer->mcs_layer = mcs_layer;
     mcs_layer->channel_list = list_create();
