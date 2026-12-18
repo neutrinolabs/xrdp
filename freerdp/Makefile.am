@@ -6,6 +6,11 @@ AM_CPPFLAGS = \
   -I$(top_srcdir)/common \
   $(LIBFREERDP_CFLAGS)
 
+# Hide the deprecated FreeRDP 3 APIs. Some of the declarations in the
+# FreeRDP 3 headers cause deprecation warnings with gcc, which -Werror
+# turns into errors
+AM_CPPFLAGS += -DWITHOUT_FREERDP_3x_DEPRECATED
+
 module_LTLIBRARIES = \
   libxrdpfreerdp.la
 
