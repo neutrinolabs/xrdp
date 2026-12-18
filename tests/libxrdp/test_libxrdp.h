@@ -9,5 +9,6 @@ Suite *make_suite_test_xrdp_sec_process_mcs_data_channels(void);
 Suite *make_suite_test_xrdp_orders(void);
 Suite *make_suite_test_xrdp_sec_process_mcs_data(void);
 Suite *make_suite_test_xrdp_channel(void);
+Suite *make_suite_test_input_sync(void);
 
 #endif /* TEST_LIBXRDP_H */
