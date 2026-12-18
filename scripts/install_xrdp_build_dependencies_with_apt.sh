@@ -108,7 +108,8 @@ in
                     libopus-dev \
                     libpixman-1-dev \
                     libx264-dev \
-                    libopenh264-dev"
+                    libopenh264-dev \
+                    freerdp3-dev"
                 ;;
             xorgxrdp)
                 # min, plus what's needed to build xorgxrdp against
