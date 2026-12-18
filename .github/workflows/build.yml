@@ -95,6 +95,18 @@ jobs:
             name_extra: and DEBUG
             CONF_FLAGS_EXTRA: "--enable-devel-all --disable-static"
 
+          # Maximal 64-bit arch build with FreeRDP 2 instead of 3 for
+          # the FreeRDP module. Use an Ubuntu release which still has
+          # FreeRDP 2
+          - CC: gcc
+            feature_set: max
+            arch: amd64
+            os: ubuntu-24.04
+            unittests: false
+            DISTCHECK: false
+            name_extra: and FreeRDP 2
+            FREERDP_VERSION: 2
+
           # Maximal 32-bit arch builds
           - CC: gcc
             feature_set: max
@@ -133,6 +145,8 @@ jobs:
       CFLAGS: ${{ matrix.CFLAGS }}
       LDFLAGS: ${{ matrix.LDFLAGS }}
       UBSAN_OPTIONS: ${{ matrix.UBSAN_OPTIONS }}
+      # Major version of FreeRDP for the FreeRDP module (max builds)
+      FREERDP_VERSION: ${{ matrix.FREERDP_VERSION || 3 }}
 
       # HACK (2020-11-16): github actions doesn't support YAML anchors/aliases to
       # avoid repeating long config values. So instead the config values are defined
@@ -181,11 +195,14 @@ jobs:
         # See https://github.com/actions/runner-images/issues/7192
         run: |
           echo RESET grub-efi/install_devices | sudo debconf-communicate grub-pc
-          sudo scripts/install_xrdp_build_dependencies_with_apt.sh ${{ matrix.feature_set }} ${{ matrix.arch }} --allow-downgrades --allow-remove-essential --allow-change-held-packages
+          sudo FREERDP_VERSION=$FREERDP_VERSION scripts/install_xrdp_build_dependencies_with_apt.sh ${{ matrix.feature_set }} ${{ matrix.arch }} --allow-downgrades --allow-remove-essential --allow-change-held-packages
       - name: Bootstrap
         run: ./bootstrap
       - name: configure
         run: ./configure $CONF_FLAGS
+      - name: Check the FreeRDP version used by the FreeRDP module
+        if: ${{ matrix.feature_set == 'max' && matrix.arch == 'amd64' }}
+        run: grep "^LIBFREERDP_LIBS='.*-lfreerdp${FREERDP_VERSION}[ ']" config.log
       - name: make
         run: make -j $(nproc)
       - name: unittests
