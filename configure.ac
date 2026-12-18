@@ -125,7 +125,7 @@ AC_ARG_ENABLE(neutrinordp, AS_HELP_STRING([--enable-neutrinordp],
 AM_CONDITIONAL(XRDP_NEUTRINORDP, [test x$enable_neutrinordp = xyes])
 
 AC_ARG_ENABLE(freerdp, AS_HELP_STRING([--enable-freerdp],
-              [Build RDP proxy module using FreeRDP 3 (default: no)]),
+              [Build RDP proxy module using FreeRDP 3 or 2 (default: no)]),
               [], [enable_freerdp=no])
 AM_CONDITIONAL(XRDP_FREERDP, [test x$enable_freerdp = xyes])
 if test "x$enable_neutrinordp" = "xyes" && test "x$enable_freerdp" = "xyes"
@@ -493,8 +493,19 @@ then
 fi
 
 AS_IF( [test "x$enable_neutrinordp" = "xyes"] , [PKG_CHECK_MODULES(FREERDP, freerdp >= 1.0.0)] )
+# Use FreeRDP 3 if it is available, otherwise FreeRDP 2
 AS_IF( [test "x$enable_freerdp" = "xyes"] ,
-       [PKG_CHECK_MODULES(FREERDP3, [freerdp3 >= 3.0.0 winpr3 >= 3.0.0])] )
+       [PKG_CHECK_MODULES(FREERDP3, [freerdp3 >= 3.0.0 winpr3 >= 3.0.0],
+            [LIBFREERDP_CFLAGS=$FREERDP3_CFLAGS
+             LIBFREERDP_LIBS=$FREERDP3_LIBS
+             enable_freerdp="yes (FreeRDP 3)"],
+            [PKG_CHECK_MODULES(FREERDP2, [freerdp2 >= 2.11.0 winpr2 >= 2.11.0],
+                 [LIBFREERDP_CFLAGS=$FREERDP2_CFLAGS
+                  LIBFREERDP_LIBS=$FREERDP2_LIBS
+                  enable_freerdp="yes (FreeRDP 2)"],
+                 [AC_MSG_ERROR([--enable-freerdp needs FreeRDP 3, or FreeRDP 2.11.0 or later])])])] )
+AC_SUBST(LIBFREERDP_CFLAGS)
+AC_SUBST(LIBFREERDP_LIBS)
 
 # checking for libjpeg
 if test "x$enable_jpeg" = "xyes"

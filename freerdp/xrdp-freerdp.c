@@ -1,7 +1,7 @@
 /**
  * xrdp: A Remote Desktop Protocol server.
  *
- * RDP proxy module using FreeRDP 3
+ * RDP proxy module using FreeRDP 3 or 2
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -17,7 +17,7 @@
  */
 
 /*
- * This module connects to another RDP server with FreeRDP 3.
+ * This module connects to another RDP server with FreeRDP 3 or 2.
  *
  * FreeRDP decodes everything the remote server sends (bitmaps, drawing
  * orders, codecs) into its own framebuffer with its GDI implementation.
@@ -31,7 +31,24 @@
 #include <freerdp/input.h>
 #include <freerdp/settings.h>
 #include <freerdp/codec/color.h>
+#include <freerdp/version.h>
 #include <winpr/synch.h>
+
+/* Differences between the FreeRDP 2 and 3 APIs used by this module */
+#if FREERDP_VERSION_MAJOR < 3
+#include <stdlib.h> /* mkdtemp() */
+#define FreeRDPGetBytesPerPixel GetBytesPerPixel
+/* FreeRDP 2 passes the pointer to pPointer_Set as const */
+#define POINTER_SET_CONST const
+/* Older FreeRDP 2 releases (e.g. 2.11.5) don't have
+ * freerdp_shall_disconnect_context(), and freerdp_shall_disconnect() is
+ * deprecated in FreeRDP 3 */
+#define SHALL_DISCONNECT(instance) freerdp_shall_disconnect(instance)
+#else
+#define POINTER_SET_CONST
+#define SHALL_DISCONNECT(instance) \
+    freerdp_shall_disconnect_context((instance)->context)
+#endif
 
 /* WinPR defines Windows message constants that xrdp defines with
  * different values. Our definitions must win, so remove theirs. */
@@ -411,10 +428,10 @@ xfr_pointer_free(rdpContext *context, rdpPointer *pointer)
 
 /*****************************************************************************/
 static BOOL
-xfr_pointer_set(rdpContext *context, rdpPointer *pointer)
+xfr_pointer_set(rdpContext *context, POINTER_SET_CONST rdpPointer *pointer)
 {
     struct mod *mod = mod_from_context(context);
-    struct xfr_pointer *p = (struct xfr_pointer *)pointer;
+    const struct xfr_pointer *p = (const struct xfr_pointer *)pointer;
 
     if (p->data == NULL)
     {
@@ -602,6 +619,64 @@ log_connection(struct mod *mod, const char *status)
         mod->username, mod->pamusername, g_getpid());
 }
 
+#if FREERDP_VERSION_MAJOR < 3
+/*
+ * FreeRDP 2 sets up a certificate store in its configuration directory
+ * on every connection, and the connection fails if it can't. The default
+ * directory is under $HOME, which the xrdp user usually doesn't have.
+ *
+ * Use a private temporary directory for each connection instead. The
+ * remote server's certificate is only accepted for the current
+ * connection, so nothing needs to be kept in it.
+ */
+
+/*****************************************************************************/
+static void
+remove_config_dir(const char *dir)
+{
+    /* What FreeRDP 2 creates in the directory */
+    static const char *const files[] = { "known_hosts2", NULL };
+    static const char *const subdirs[] = { "certs", "server", NULL };
+    char path[256];
+    int i;
+
+    for (i = 0; files[i] != NULL; i++)
+    {
+        g_snprintf(path, sizeof(path), "%s/%s", dir, files[i]);
+        g_file_delete(path);
+    }
+    for (i = 0; subdirs[i] != NULL; i++)
+    {
+        g_snprintf(path, sizeof(path), "%s/%s", dir, subdirs[i]);
+        g_remove_dir(path);
+    }
+    if (!g_remove_dir(dir))
+    {
+        LOG(LOG_LEVEL_WARNING, "freerdp: can't remove directory %s [%s]",
+            dir, g_get_strerror());
+    }
+}
+
+/*****************************************************************************/
+/* dir is a template for mkdtemp(). Returns non-zero for success */
+static int
+create_config_dir(rdpSettings *settings, char *dir)
+{
+    if (mkdtemp(dir) == NULL)
+    {
+        LOG(LOG_LEVEL_ERROR, "freerdp: can't create a temporary directory "
+            "[%s]", g_get_strerror());
+        return 0;
+    }
+    if (!freerdp_settings_set_string(settings, FreeRDP_ConfigPath, dir))
+    {
+        remove_config_dir(dir);
+        return 0;
+    }
+    return 1;
+}
+#endif
+
 /*****************************************************************************/
 /* return error */
 static int
@@ -610,6 +685,7 @@ lxrdp_connect(struct mod *mod, int fd)
     rdpContext *context = mod->inst->context;
     rdpSettings *settings = context->settings;
     UINT32 error;
+    BOOL connected;
     char text[256];
 
     if (fd >= 0)
@@ -647,7 +723,28 @@ lxrdp_connect(struct mod *mod, int fd)
         return 1;
     }
 
-    if (!freerdp_connect(mod->inst))
+#if FREERDP_VERSION_MAJOR < 3
+    {
+        char config_dir[] = "/tmp/xrdp-freerdp.XXXXXX";
+
+        if (!create_config_dir(settings, config_dir))
+        {
+            mod->server_msg(mod, "Connection to the remote server failed: "
+                            "can't create a temporary directory", 0);
+            log_connection(mod, "Failed");
+            g_memset(mod->password, 0, sizeof(mod->password));
+            (void)freerdp_settings_set_string(settings, FreeRDP_Password,
+                                              NULL);
+            return 1;
+        }
+        connected = freerdp_connect(mod->inst);
+        remove_config_dir(config_dir);
+    }
+#else
+    connected = freerdp_connect(mod->inst);
+#endif
+
+    if (!connected)
     {
         error = freerdp_get_last_error(context);
         LOG(LOG_LEVEL_ERROR, "freerdp: connect failed: %s (%s)",
@@ -1006,7 +1103,7 @@ lxrdp_check_wait_objs(struct mod *mod)
         mod->si->cur_source = XRDP_SOURCE_NONE;
     }
 
-    if (!ok || freerdp_shall_disconnect_context(mod->inst->context))
+    if (!ok || SHALL_DISCONNECT(mod->inst))
     {
         LOG(LOG_LEVEL_INFO, "freerdp: remote server disconnected");
         return 1;

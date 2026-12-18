@@ -4,7 +4,7 @@ AM_CPPFLAGS = \
   -DXRDP_SHARE_PATH=\"${datadir}/xrdp\" \
   -DXRDP_PID_PATH=\"${localstatedir}/run\" \
   -I$(top_srcdir)/common \
-  $(FREERDP3_CFLAGS)
+  $(LIBFREERDP_CFLAGS)
 
 module_LTLIBRARIES = \
   libxrdpfreerdp.la
@@ -15,6 +15,6 @@ libxrdpfreerdp_la_SOURCES = \
 
 libxrdpfreerdp_la_LIBADD = \
   $(top_builddir)/common/libcommon.la \
-  $(FREERDP3_LIBS)
+  $(LIBFREERDP_LIBS)
 
 libxrdpfreerdp_la_LDFLAGS = -avoid-version -module
