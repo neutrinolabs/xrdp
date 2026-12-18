@@ -596,18 +596,38 @@ END_TEST
 /******************************************************************************/
 /* Provide a way to run a subset of the tests.
  * See run_suite() in test_common_main.c for another example of this.
- * The use-case is testing a small number of tests in isolation, to find
- * problems, i.e.:
- *
+ * There are two use cases for this feature:
+ * 1) Running a small number of tests together to look for
+ *    particular problems, e.g.
  *     cd tests
- *     TEST_NAME=os_calls SUB_TEST_NAME=nonpaged CK_FORK=no \
+ *     TEST_NAME=os_calls OS_CALLS_TEST_NAME=nonpaged,signals CK_FORK=no \
+ *         common/test_common
+ * 2) Preventing problematic tests running, i.e.
+ *     cd tests
+ *     OS_CALLS_TEST_NAME='!nonpaged,signals' CK_FORK=no \
  *         common/test_common
  */
 static int
 run_tests(const char *test_name)
 {
-    const char *env = getenv("SUB_TEST_NAME");
-    return (env == NULL || strcmp(env, test_name) == 0);
+    int rv = 1;
+    const char *env = getenv("OS_CALLS_TEST_NAME");
+
+    if (env != NULL)
+    {
+        if (env[0] == '!')
+        {
+            if (env[1] != '\0')
+            {
+                rv = !name_in_comma_separated_list(test_name, env + 1);
+            }
+        }
+        else if (env[0] != '\0')
+        {
+            rv = name_in_comma_separated_list(test_name, env);
+        }
+    }
+    return rv;
 }
 
 /******************************************************************************/
