@@ -63,9 +63,24 @@
 #define SEC_TAG_CLI_4          0xc004 /* CS_CLUSTER? */
 #define SEC_TAG_CLI_MONITOR    0xc005 /* CS_MONITOR */
 #define SEC_TAG_CLI_MONITOR_EX 0xc008 /* CS_MONITOR_EX */
+#define SEC_TAG_CLI_MCS_MSGCHANNEL   0xc006 /* CS_MCS_MSGCHANNEL */
+#define SEC_TAG_CLI_MULTITRANSPORT   0xc00a /* CS_MULTITRANSPORT */
 #define SEC_TAG_SRV_INFO       0x0c01 /* SC_CORE */
 #define SEC_TAG_SRV_CRYPT      0x0c02 /* SC_SECURITY */
 #define SEC_TAG_SRV_CHANNELS   0x0c03 /* SC_NET? */
+#define SEC_TAG_SRV_MCS_MSGCHANNEL   0x0c04 /* SC_MCS_MSGCHANNEL */
+#define SEC_TAG_SRV_MULTITRANSPORT   0x0c08 /* SC_MULTITRANSPORT */
+
+/* TS_UD_SC_CORE: version (2.2.1.4.2) */
+#define RDP_VERSION_5_PLUS     0x00080004 /* RDP 5.0 to 8.1 */
+#define RDP_VERSION_10_6       0x0008000b
+
+/* TS_UD_CS_MULTITRANSPORT / TS_UD_SC_MULTITRANSPORT: flags
+ * (2.2.1.3.8, 2.2.1.4.6) */
+#define TRANSPORTTYPE_UDPFECR          0x00000001
+#define TRANSPORTTYPE_UDPFECL          0x00000004
+#define TRANSPORTTYPE_UDP_PREFERRED    0x00000100
+#define SOFTSYNC_TCP_TO_UDP            0x00000200
 
 
 /* Client Core Data: colorDepth, postBeta2ColorDepth (2.2.1.3.2) */
@@ -472,11 +487,23 @@
 
 /* TS_SECURITY_HEADER: flags (2.2.8.1.1.2.1) */
 #define SEC_EXCHANGE_PKT               0x0001
+#define SEC_TRANSPORT_REQ              0x0002
+#define SEC_TRANSPORT_RSP              0x0004
 #define SEC_ENCRYPT                    0x0008
 #define SEC_SECURE_CHECKSUM            0x0800
 #define SEC_INFO_PKT                   0x0040
 #define SEC_LICENSE_PKT                0x0080
 #define SEC_LICENSE_ENCRYPT_CS         0x0280
+
+/* Initiate Multitransport Request PDU: requestedProtocol (2.2.15.1)
+ * NOTE: the spec spells these INITITATE_REQUEST_PROTOCOL_* */
+#define INITIATE_REQUEST_PROTOCOL_UDPFECR 0x01
+#define INITIATE_REQUEST_PROTOCOL_UDPFECL 0x02
+#define MULTITRANSPORT_COOKIE_LEN         16
+
+/* Initiate Multitransport Response PDU: hrResponse (2.2.15.2) */
+#define MULTITRANSPORT_HR_S_OK            0x00000000
+#define MULTITRANSPORT_HR_E_ABORT         0x80004004
 
 /* Slow-Path Input Event: messageType (2.2.8.1.1.3.1.1) */
 /* TODO: to be renamed */

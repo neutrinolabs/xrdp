@@ -33,6 +33,13 @@
 #define CMD_DVC_DATA            0x30
 #define CMD_DVC_CLOSE_CHANNEL   0x40
 #define CMD_DVC_CAPABILITY      0x50
+#define CMD_DVC_SOFT_SYNC_REQUEST  0x80
+#define CMD_DVC_SOFT_SYNC_RESPONSE 0x90
+
+/* [MS-RDPEDYC] 2.2.5 */
+#define SOFT_SYNC_TCP_FLUSHED           0x01
+#define SOFT_SYNC_CHANNEL_LIST_PRESENT  0x02
+#define TUNNELTYPE_UDPFECR              0x00000001
 
 #define XRDP_DRDYNVC_CHANNEL_ID_TO_NAME(self, chan_id) \
     (xrdp_channel_get_item((self), (chan_id)) != NULL \
@@ -56,6 +63,9 @@ xrdp_channel_get_item(struct xrdp_channel *self, int channel_id)
               list_get_item(self->mcs_layer->channel_list, channel_id);
     return channel;
 }
+
+static int
+drdynvc_process_pdu(struct xrdp_channel *self, struct stream *ls);
 
 /*****************************************************************************/
 struct xrdp_channel *
@@ -84,6 +94,12 @@ xrdp_channel_delete(struct xrdp_channel *self)
     for (i = 0 ; i < DRDYNVC_CHANNEL_COUNT ; ++i)
     {
         dyn_dechunker_free(self->drdynvcs[i].dc);
+    }
+    while (self->tunnel_pending != NULL)
+    {
+        struct xrdp_tunnel_pdu *pdu = self->tunnel_pending;
+        self->tunnel_pending = pdu->next;
+        g_free(pdu);
     }
     explicit_bzero(self, sizeof(struct xrdp_channel));
     g_free(self);
@@ -327,6 +343,10 @@ drdynvc_process_capability_response(struct xrdp_channel *self,
     self->drdynvc_state = 1;
     session = self->sec_layer->rdp_layer->session;
     rv = session->callback(session->id, 0x5558, 0, 0, 0, 0);
+    if (rv == 0)
+    {
+        rv = xrdp_channel_drdynvc_try_soft_sync(self);
+    }
     return rv;
 }
 
@@ -382,13 +402,21 @@ drdynvc_process_open_channel_response(struct xrdp_channel *self,
               XRDP_DRDYNVC_STATUS_TO_STR(drdynvc->status));
     if (drdynvc->open_response != NULL)
     {
-        return drdynvc->open_response(session->id, chan_id, creation_status);
+        if (drdynvc->open_response(session->id, chan_id,
+                                   creation_status) != 0)
+        {
+            return 1;
+        }
     }
-    LOG_DEVEL(LOG_LEVEL_WARNING, "Dynamic Virtual Channel %s (%d): "
-              "callback 'open_response' is NULL",
-              XRDP_DRDYNVC_CHANNEL_ID_TO_NAME(self, chan_id),
-              chan_id);
-    return 0;
+    else
+    {
+        LOG_DEVEL(LOG_LEVEL_WARNING, "Dynamic Virtual Channel %s (%d): "
+                  "callback 'open_response' is NULL",
+                  XRDP_DRDYNVC_CHANNEL_ID_TO_NAME(self, chan_id),
+                  chan_id);
+    }
+    /* Waits for channels being opened */
+    return xrdp_channel_drdynvc_try_soft_sync(self);
 }
 
 /*****************************************************************************/
@@ -431,6 +459,7 @@ drdynvc_process_close_channel_response(struct xrdp_channel *self,
     }
 
     drdynvc->status = XRDP_DRDYNVC_STATUS_CLOSED;
+    drdynvc->on_udp = 0;
     dyn_dechunker_free(drdynvc->dc);
     drdynvc->dc = NULL;
 
@@ -670,7 +699,6 @@ xrdp_channel_process_drdynvc(struct xrdp_channel *self,
 {
     int total_length;
     int flags;
-    int cmd;
     int rv;
     struct stream *ls = NULL;
     int free_ls = 0;
@@ -717,6 +745,82 @@ xrdp_channel_process_drdynvc(struct xrdp_channel *self,
         LOG(LOG_LEVEL_ERROR, "BUG: ls must not be NULL");
         return 1;
     }
+    rv = drdynvc_process_pdu(self, ls);
+    if (free_ls)
+    {
+        free_stream(ls);
+    }
+    return rv;
+}
+
+/*****************************************************************************/
+/*
+ * Process a [MS-RDPEDYC] Soft-Sync Response PDU (2.2.5.2)
+ */
+static int
+drdynvc_process_soft_sync_response(struct xrdp_channel *self,
+                                   struct stream *s)
+{
+    unsigned int tunnels;
+    unsigned int tunnel_type;
+    unsigned int i;
+    int on_udp = 0;
+    int rv = 0;
+
+    if (!s_check_rem_and_log(s, 5, "Parsing [MS-RDPEDYC] "
+                             "DYNVC_SOFT_SYNC_RESPONSE"))
+    {
+        return 1;
+    }
+    in_uint8s(s, 1); /* Pad */
+    in_uint32_le(s, tunnels); /* NumberOfTunnels */
+    if (!s_check_rem_and_log(s, 4 * tunnels, "Parsing [MS-RDPEDYC] "
+                             "DYNVC_SOFT_SYNC_RESPONSE TunnelsToSwitch"))
+    {
+        return 1;
+    }
+    for (i = 0; i < tunnels; ++i)
+    {
+        in_uint32_le(s, tunnel_type);
+        on_udp |= (tunnel_type == TUNNELTYPE_UDPFECR);
+    }
+    if (self->soft_sync_state != SOFT_SYNC_REQUESTED)
+    {
+        LOG(LOG_LEVEL_WARNING, "Ignoring an unexpected [MS-RDPEDYC] "
+            "Soft-Sync Response");
+        return 0;
+    }
+    self->soft_sync_state = SOFT_SYNC_DONE;
+    LOG(LOG_LEVEL_INFO, "[MS-RDPEDYC] soft-sync done: the client sends "
+        "dynamic channel data over %s", on_udp ? "UDP" : "TCP");
+
+    /* Now read what arrived on the tunnel meanwhile ([MS-RDPEDYC]
+     * 3.3.5.3.2) */
+    while (self->tunnel_pending != NULL && rv == 0)
+    {
+        struct xrdp_tunnel_pdu *pdu = self->tunnel_pending;
+        self->tunnel_pending = pdu->next;
+        rv = xrdp_channel_process_tunnel_data(self, pdu->data, pdu->len);
+        g_free(pdu);
+    }
+    if (self->tunnel_pending == NULL)
+    {
+        self->tunnel_pending_tail = NULL;
+    }
+    return rv;
+}
+
+/*****************************************************************************/
+/*
+ * Process a [MS-RDPEDYC] PDU, from the DRDYNVC static channel or a
+ * [MS-RDPEMT] tunnel
+ */
+static int
+drdynvc_process_pdu(struct xrdp_channel *self, struct stream *ls)
+{
+    int cmd;
+    int rv;
+
     if (!s_check_rem_and_log(ls, 1, "Parsing [MS-RDPEDYC] Cmd byte"))
     {
         return 1;
@@ -743,14 +847,13 @@ xrdp_channel_process_drdynvc(struct xrdp_channel *self,
         case CMD_DVC_DATA:
             rv = drdynvc_process_data(self, cmd, ls);
             break;
+        case CMD_DVC_SOFT_SYNC_RESPONSE:
+            rv = drdynvc_process_soft_sync_response(self, ls);
+            break;
         default:
             LOG(LOG_LEVEL_ERROR, "Received header [MS-RDPEDYC] with "
                 "unknown command 0x%2.2x", cmd);
             break;
-    }
-    if (free_ls)
-    {
-        free_stream(ls);
     }
     return rv;
 }
@@ -936,6 +1039,29 @@ xrdp_channel_drdynvc_start(struct xrdp_channel *self)
 
 /*****************************************************************************/
 /*
+ * Sends a [MS-RDPEDYC] PDU for a channel: in a [MS-RDPEMT] Tunnel Data PDU
+ * if soft-sync moved the channel to UDP, else on the DRDYNVC channel.
+ * The PDU runs from pdu to s->end.
+ */
+static int
+drdynvc_send_pdu(struct xrdp_channel *self, struct stream *s,
+                 const char *pdu, int chan_id)
+{
+    int len;
+
+    s_mark_end(s);
+    len = (int)(s->end - pdu);
+    if (self->drdynvcs[chan_id].on_udp)
+    {
+        return xrdp_rdpeudp_send_tunnel_data(&self->sec_layer->multitransport,
+                                             pdu, len);
+    }
+    return xrdp_channel_send(self, s, self->drdynvc_channel_id, len,
+                             XR_CHANNEL_FLAG_FIRST | XR_CHANNEL_FLAG_LAST);
+}
+
+/*****************************************************************************/
+/*
  * Send a [MS-RDPEDYC] DYNVC_CREATE_REQ message to request the creation of a channel.
  */
 int
@@ -1022,6 +1148,7 @@ xrdp_channel_drdynvc_open(struct xrdp_channel *self, const char *name,
     self->drdynvcs[ChId].data_first = procs->data_first;
     self->drdynvcs[ChId].data = procs->data;
     self->drdynvcs[ChId].status = XRDP_DRDYNVC_STATUS_OPEN_SENT;
+    self->drdynvcs[ChId].on_udp = 0;
     self->drdynvcs[ChId].dc = dc;
     free_stream(s);
     return 0;
@@ -1042,9 +1169,6 @@ xrdp_channel_drdynvc_close(struct xrdp_channel *self, int chan_id)
     struct stream *s;
     int ChId;
     int cbChId;
-    int static_channel_id;
-    int total_data_len;
-    int static_flags;
     char *cmd_ptr;
 
     if ((chan_id < 0) || (chan_id >= DRDYNVC_CHANNEL_COUNT))
@@ -1078,16 +1202,11 @@ xrdp_channel_drdynvc_close(struct xrdp_channel *self, int chan_id)
     cbChId = drdynvc_insert_uint_124(s, ChId); /* ChannelId */
     /* cbId (low 2 bits), Sp (2 bits), Cmd (hi 4 bits) */
     cmd_ptr[0] = CMD_DVC_CLOSE_CHANNEL | cbChId;
-    static_channel_id = self->drdynvc_channel_id;
-    static_flags = XR_CHANNEL_FLAG_FIRST | XR_CHANNEL_FLAG_LAST;
-    s_mark_end(s);
-    total_data_len = (int) (s->end - cmd_ptr);
 
     LOG_DEVEL(LOG_LEVEL_TRACE, "Sending [MS-RDPEDYC] DYNVC_CLOSE "
               "cbId %d, Sp 0, Cmd 0x%2.2x, ChannelId %d",
               cbChId, CMD_DVC_CLOSE_CHANNEL, ChId);
-    if (xrdp_channel_send(self, s, static_channel_id, total_data_len,
-                          static_flags) != 0)
+    if (drdynvc_send_pdu(self, s, cmd_ptr, ChId) != 0)
     {
         LOG(LOG_LEVEL_ERROR,
             "xrdp_channel_drdynvc_open: xrdp_channel_send failed");
@@ -1112,9 +1231,6 @@ xrdp_channel_drdynvc_data_first(struct xrdp_channel *self, int chan_id,
     int ChId;
     int cbChId;
     int cbTotalDataSize;
-    int static_channel_id;
-    int total_data_len;
-    int static_flags;
     char *cmd_ptr;
 
     if ((chan_id < 0) || (chan_id >= DRDYNVC_CHANNEL_COUNT))
@@ -1154,15 +1270,10 @@ xrdp_channel_drdynvc_data_first(struct xrdp_channel *self, int chan_id,
     out_uint8p(s, data, data_bytes);           /* Data */
     /* cbId (low 2 bits), Len (2 bits), Cmd (hi 4 bits) */
     cmd_ptr[0] = CMD_DVC_DATA_FIRST | (cbTotalDataSize << 2) | cbChId;
-    static_channel_id = self->drdynvc_channel_id;
-    static_flags = XR_CHANNEL_FLAG_FIRST | XR_CHANNEL_FLAG_LAST;
-    s_mark_end(s);
     LOG_DEVEL(LOG_LEVEL_TRACE, "Sending [MS-RDPEDYC] DYNVC_DATA_FIRST "
               "cbId %d, Len %d, Cmd 0x%2.2x, ChannelId %d, Length %d",
               cbChId, cbTotalDataSize, CMD_DVC_DATA_FIRST, ChId, total_data_bytes);
-    total_data_len = (int) (s->end - cmd_ptr);
-    if (xrdp_channel_send(self, s, static_channel_id, total_data_len,
-                          static_flags) != 0)
+    if (drdynvc_send_pdu(self, s, cmd_ptr, ChId) != 0)
     {
         LOG(LOG_LEVEL_ERROR,
             "xrdp_channel_drdynvc_data_first: xrdp_channel_send failed");
@@ -1184,9 +1295,6 @@ xrdp_channel_drdynvc_data(struct xrdp_channel *self, int chan_id,
     struct stream *s;
     int ChId;
     int cbChId;
-    int static_channel_id;
-    int total_data_len;
-    int static_flags;
     char *cmd_ptr;
 
     if ((chan_id < 0) || (chan_id >= DRDYNVC_CHANNEL_COUNT))
@@ -1225,15 +1333,10 @@ xrdp_channel_drdynvc_data(struct xrdp_channel *self, int chan_id,
     out_uint8p(s, data, data_bytes);           /* Data */
     /* cbId (low 2 bits), Sp (2 bits), Cmd (hi 4 bits) */
     cmd_ptr[0] = CMD_DVC_DATA | cbChId;
-    static_channel_id = self->drdynvc_channel_id;
-    static_flags = XR_CHANNEL_FLAG_FIRST | XR_CHANNEL_FLAG_LAST;
-    s_mark_end(s);
-    total_data_len = (int) (s->end - cmd_ptr);
     LOG_DEVEL(LOG_LEVEL_TRACE, "Sending [MS-RDPEDYC] DYNVC_DATA "
               "cbId %d, Sp 0, Cmd 0x%2.2x, ChannelId %d",
               cbChId, CMD_DVC_DATA_FIRST, ChId);
-    if (xrdp_channel_send(self, s, static_channel_id, total_data_len,
-                          static_flags) != 0)
+    if (drdynvc_send_pdu(self, s, cmd_ptr, ChId) != 0)
     {
         LOG(LOG_LEVEL_ERROR,
             "xrdp_channel_drdynvc_data: xrdp_channel_send failed");
@@ -1242,4 +1345,176 @@ xrdp_channel_drdynvc_data(struct xrdp_channel *self, int chan_id,
     }
     free_stream(s);
     return 0;
+}
+
+/*****************************************************************************/
+/*
+ * Writes a [MS-RDPEDYC] Soft-Sync Request PDU (2.2.5.1) which moves the
+ * open channels to the reliable UDP tunnel. Returns how many it moves
+ */
+int
+xrdp_channel_out_soft_sync_request(struct xrdp_channel *self,
+                                   struct stream *s)
+{
+    char *length_ptr;
+    char *count_ptr;
+    int count = 0;
+    int length;
+    int i;
+
+    out_uint8(s, CMD_DVC_SOFT_SYNC_REQUEST); /* cbId 0, Sp 0, Cmd 8 */
+    out_uint8(s, 0); /* Pad */
+    length_ptr = s->p;
+    out_uint8s(s, 4); /* Length, set later */
+    out_uint16_le(s, SOFT_SYNC_TCP_FLUSHED | SOFT_SYNC_CHANNEL_LIST_PRESENT);
+    out_uint16_le(s, 1); /* NumberOfTunnels */
+    /* DYNVC_SOFT_SYNC_CHANNEL_LIST */
+    out_uint32_le(s, TUNNELTYPE_UDPFECR); /* TunnelType */
+    count_ptr = s->p;
+    out_uint8s(s, 2); /* NumberOfDVCs, set later */
+    for (i = 0; i < DRDYNVC_CHANNEL_COUNT; ++i)
+    {
+        if (self->drdynvcs[i].status == XRDP_DRDYNVC_STATUS_OPEN)
+        {
+            out_uint32_le(s, i); /* ListOfDVCIds */
+            ++count;
+        }
+    }
+    s_mark_end(s);
+    count_ptr[0] = (char)(count & 0xff);
+    count_ptr[1] = (char)((count >> 8) & 0xff);
+    length = (int)(s->end - length_ptr); /* Length covers itself onwards */
+    length_ptr[0] = (char)(length & 0xff);
+    length_ptr[1] = (char)((length >> 8) & 0xff);
+    length_ptr[2] = (char)((length >> 16) & 0xff);
+    length_ptr[3] = (char)((length >> 24) & 0xff);
+    return count;
+}
+
+/*****************************************************************************/
+/*
+ * Sends a Soft-Sync Request PDU, and moves the open channels to UDP
+ */
+static int
+drdynvc_send_soft_sync_request(struct xrdp_channel *self)
+{
+    struct stream *s;
+    char *pdu;
+    int count;
+    int i;
+    int rv;
+
+    make_stream(s);
+    init_stream(s, 8192);
+    if (xrdp_channel_init(self, s) != 0)
+    {
+        free_stream(s);
+        return 1;
+    }
+    pdu = s->p;
+    count = xrdp_channel_out_soft_sync_request(self, s);
+    LOG_DEVEL(LOG_LEVEL_TRACE, "Sending [MS-RDPEDYC] DYNVC_SOFT_SYNC_REQUEST "
+              "Flags 0x0003, NumberOfTunnels 1, TunnelType 1, "
+              "NumberOfDVCs %d", count);
+    rv = xrdp_channel_send(self, s, self->drdynvc_channel_id,
+                           (int)(s->end - pdu),
+                           XR_CHANNEL_FLAG_FIRST | XR_CHANNEL_FLAG_LAST);
+    free_stream(s);
+    if (rv != 0)
+    {
+        return rv;
+    }
+
+    /* No more data on TCP for these channels (SOFT_SYNC_TCP_FLUSHED) */
+    self->soft_sync_state = SOFT_SYNC_REQUESTED;
+    for (i = 0; i < DRDYNVC_CHANNEL_COUNT; ++i)
+    {
+        if (self->drdynvcs[i].status == XRDP_DRDYNVC_STATUS_OPEN)
+        {
+            self->drdynvcs[i].on_udp = 1;
+        }
+    }
+    LOG(LOG_LEVEL_INFO, "[MS-RDPEDYC] soft-sync: %d dynamic channel(s) move "
+        "to the UDP side channel", count);
+    return 0;
+}
+
+/*****************************************************************************/
+/*
+ * Starts soft-sync ([MS-RDPEDYC] 3.3.5.3.1) once it can: the client has
+ * reported the UDP side channel open, DVCs are initialized, and no
+ * channel is waiting for a Create Response. Channels opened later stay
+ * on TCP.
+ */
+int
+xrdp_channel_drdynvc_try_soft_sync(struct xrdp_channel *self)
+{
+    struct xrdp_multitransport *mt = &self->sec_layer->multitransport;
+    int open = 0;
+    int i;
+
+    if (self->soft_sync_state != SOFT_SYNC_NONE ||
+            (mt->server_flags & SOFTSYNC_TCP_TO_UDP) == 0 ||
+            mt->state != MT_STATE_ACCEPTED ||
+            !xrdp_rdpeudp_tunnel_open(mt) ||
+            self->drdynvc_state != 1)
+    {
+        return 0;
+    }
+    for (i = 0; i < DRDYNVC_CHANNEL_COUNT; ++i)
+    {
+        if (self->drdynvcs[i].status == XRDP_DRDYNVC_STATUS_OPEN_SENT)
+        {
+            return 0;
+        }
+        open += (self->drdynvcs[i].status == XRDP_DRDYNVC_STATUS_OPEN);
+    }
+    if (open == 0)
+    {
+        return 0;
+    }
+    return drdynvc_send_soft_sync_request(self);
+}
+
+/*****************************************************************************/
+/*
+ * Processes a [MS-RDPEDYC] PDU from a [MS-RDPEMT] Tunnel Data PDU
+ */
+int
+xrdp_channel_process_tunnel_data(struct xrdp_channel *self,
+                                 const char *data, int len)
+{
+    struct stream ls = {0};
+
+    if (self->soft_sync_state != SOFT_SYNC_DONE)
+    {
+        /* Not to be read before the Soft-Sync Response
+         * ([MS-RDPEDYC] 3.3.5.3.2) */
+        struct xrdp_tunnel_pdu *pdu;
+
+        pdu = (struct xrdp_tunnel_pdu *)g_malloc(sizeof(*pdu) + len, 0);
+        if (pdu == NULL)
+        {
+            return 1;
+        }
+        pdu->next = NULL;
+        pdu->len = len;
+        g_memcpy(pdu->data, data, len);
+        if (self->tunnel_pending_tail == NULL)
+        {
+            self->tunnel_pending = pdu;
+        }
+        else
+        {
+            self->tunnel_pending_tail->next = pdu;
+        }
+        self->tunnel_pending_tail = pdu;
+        return 0;
+    }
+
+    ls.data = (char *)data;
+    ls.p = ls.data;
+    ls.end = ls.data + len;
+    ls.size = len;
+    return drdynvc_process_pdu(self, &ls);
 }

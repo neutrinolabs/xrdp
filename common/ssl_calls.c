@@ -68,6 +68,9 @@ struct ssl_tls
     struct trans *trans;
     tintptr rwo; /* wait obj */
     int error_logged; /* Error has already been logged */
+    /* Memory BIOs, for TLS over a transport other than a socket */
+    BIO *in_bio; /* Ciphertext from the peer */
+    BIO *out_bio; /* Ciphertext for the peer */
 };
 
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
@@ -1144,13 +1147,11 @@ log_encrypted_file_unsupported(char *buf, int size, int rwflag, void *u)
 }
 
 /*****************************************************************************/
-
-int
-ssl_tls_accept(struct ssl_tls *self, long ssl_protocols,
-               const char *tls_ciphers,
-               int (*is_term)(void))
+/* Creates the SSL context and the SSL structure of a server */
+static int
+ssl_tls_server_setup(struct ssl_tls *self, long ssl_protocols,
+                     const char *tls_ciphers)
 {
-    int connection_status;
     long options = 0;
 
     ERR_clear_error();
@@ -1298,6 +1299,23 @@ ssl_tls_accept(struct ssl_tls *self, long ssl_protocols,
     {
         LOG(LOG_LEVEL_ERROR, "Unable to create an SSL structure");
         dump_ssl_error_stack(self);
+        return 1;
+    }
+
+    return 0;
+}
+
+/*****************************************************************************/
+
+int
+ssl_tls_accept(struct ssl_tls *self, long ssl_protocols,
+               const char *tls_ciphers,
+               int (*is_term)(void))
+{
+    int connection_status;
+
+    if (ssl_tls_server_setup(self, ssl_protocols, tls_ciphers) != 0)
+    {
         return 1;
     }
 
@@ -1517,6 +1535,161 @@ ssl_tls_write(struct ssl_tls *tls, const char *data, int length)
 }
 
 /*****************************************************************************/
+struct ssl_tls *
+ssl_tls_mem_create(const char *key, const char *cert)
+{
+    struct ssl_tls *self;
+
+    self = (struct ssl_tls *) g_malloc(sizeof(struct ssl_tls), 1);
+    if (self != NULL)
+    {
+        self->cert = (char *) cert;
+        self->key = (char *) key;
+    }
+    return self;
+}
+
+/*****************************************************************************/
+int
+ssl_tls_mem_accept(struct ssl_tls *self, long ssl_protocols,
+                   const char *tls_ciphers, int max_fragment)
+{
+    ERR_clear_error();
+    if (ssl_tls_server_setup(self, ssl_protocols, tls_ciphers) != 0)
+    {
+        return 1;
+    }
+
+    self->in_bio = BIO_new(BIO_s_mem());
+    self->out_bio = BIO_new(BIO_s_mem());
+    if (self->in_bio == NULL || self->out_bio == NULL)
+    {
+        BIO_free(self->in_bio);
+        BIO_free(self->out_bio);
+        self->in_bio = NULL;
+        self->out_bio = NULL;
+        LOG(LOG_LEVEL_ERROR, "Unable to create TLS memory buffers");
+        return 1;
+    }
+    /* An empty input buffer means "wait for more", not end of file */
+    BIO_set_mem_eof_return(self->in_bio, -1);
+    /* The SSL structure owns the BIOs from here */
+    SSL_set_bio(self->ssl, self->in_bio, self->out_bio);
+
+    if (max_fragment > 0)
+    {
+#if defined(SSL_set_max_send_fragment)
+        if (SSL_set_max_send_fragment(self->ssl, max_fragment) != 1)
+        {
+            LOG(LOG_LEVEL_WARNING, "Unable to limit TLS records to %d bytes",
+                max_fragment);
+        }
+#else
+        LOG(LOG_LEVEL_WARNING, "This TLS library can't limit TLS records "
+            "to %d bytes", max_fragment);
+#endif
+    }
+
+    SSL_set_accept_state(self->ssl);
+    return 0;
+}
+
+/*****************************************************************************/
+int
+ssl_tls_mem_put(struct ssl_tls *self, const char *data, int length)
+{
+    if (length <= 0)
+    {
+        return 0;
+    }
+    return (BIO_write(self->in_bio, data, length) == length) ? 0 : 1;
+}
+
+/*****************************************************************************/
+int
+ssl_tls_mem_get(struct ssl_tls *self, char *data, int length)
+{
+    int status;
+
+    if (BIO_ctrl_pending(self->out_bio) == 0)
+    {
+        return 0;
+    }
+    status = BIO_read(self->out_bio, data, length);
+    return (status > 0) ? status : 0;
+}
+
+/*****************************************************************************/
+int
+ssl_tls_mem_handshake(struct ssl_tls *self)
+{
+    int status;
+
+    if (SSL_is_init_finished(self->ssl))
+    {
+        return 0;
+    }
+    ERR_clear_error();
+    status = SSL_do_handshake(self->ssl);
+    if (status == 1)
+    {
+        return 0;
+    }
+    return ssl_tls_log_error(self, "SSL_do_handshake", status) ? -1 : 1;
+}
+
+/*****************************************************************************/
+int
+ssl_tls_mem_read(struct ssl_tls *self, char *data, int length)
+{
+    int status;
+
+    ERR_clear_error();
+    status = SSL_read(self->ssl, data, length);
+    if (status > 0)
+    {
+        return status;
+    }
+    switch (SSL_get_error(self->ssl, status))
+    {
+        case SSL_ERROR_WANT_READ:
+        case SSL_ERROR_WANT_WRITE:
+            return 0;
+
+        case SSL_ERROR_ZERO_RETURN:
+            LOG(LOG_LEVEL_DEBUG, "The peer closed the TLS connection");
+            return -1;
+
+        default:
+            ssl_tls_log_error(self, "SSL_read", status);
+            return -1;
+    }
+}
+
+/*****************************************************************************/
+int
+ssl_tls_mem_write(struct ssl_tls *self, const char *data, int length)
+{
+    int status;
+
+    /* With SSL_MODE_ENABLE_PARTIAL_WRITE, each call can write as little
+     * as one record. A memory BIO never blocks, so loop until done */
+    while (length > 0)
+    {
+        ERR_clear_error();
+        status = SSL_write(self->ssl, data, length);
+        if (status <= 0)
+        {
+            ssl_tls_log_error(self, "SSL_write", status);
+            return 1;
+        }
+        data += status;
+        length -= status;
+    }
+    return 0;
+}
+
+/*****************************************************************************/
 /* returns boolean */
 int
 ssl_tls_can_recv(struct ssl_tls *tls, int sck, int millis)
@@ -1663,3 +1836,23 @@ const char
 
 }
 
+
+/*****************************************************************************/
+/* Computes the SHA-256 digest of data into out, which must have room for
+ * SSL_SHA256_DIGEST_LENGTH bytes
+ *
+ * returns error */
+int
+ssl_sha256(const char *data, int len, char *out)
+{
+    unsigned int out_len = 0;
+
+    if (EVP_Digest(data, len, (unsigned char *)out, &out_len,
+                   EVP_sha256(), NULL) != 1 ||
+            out_len != SSL_SHA256_DIGEST_LENGTH)
+    {
+        dump_error_stack("sha256");
+        return 1;
+    }
+    return 0;
+}

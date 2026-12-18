@@ -411,4 +411,86 @@ libxrdp_init_display_size_description(
     const struct monitor_info *monitors,
     struct display_size_description *description);
 
+/**
+ * Fields of a client [MS-RDPEUDP] SYN datagram (3.1.5.1.1)
+ */
+struct rdpeudp_syn
+{
+    unsigned int flags; /* RDPUDP_FLAG_* */
+    unsigned int receive_window; /* In datagrams */
+    unsigned int initial_sequence_number;
+    unsigned int up_stream_mtu;
+    unsigned int down_stream_mtu;
+    unsigned int version; /* RDPUDP_PROTOCOL_VERSION_* */
+    int has_cookie_hash;
+    char correlation_id[16]; /* Zero if not sent */
+    char cookie_hash[32]; /* SHA-256 of the multitransport cookie */
+};
+
+/**
+ * Parses a client [MS-RDPEUDP] SYN datagram
+ *
+ * @param data Datagram
+ * @param len Datagram length
+ * @param[out] syn Parsed fields
+ * @return 0 if the datagram is a valid SYN, non-zero otherwise
+ */
+int
+libxrdp_rdpeudp_parse_syn(const char *data, int len,
+                          struct rdpeudp_syn *syn);
+
+/**
+ * Computes the [MS-RDPEUDP] cookieHash for a multitransport cookie
+ *
+ * @param cookie 16-byte securityCookie ([MS-RDPBCGR] 2.2.15.1)
+ * @param[out] hash 32-byte cookieHash as sent in a SYN: the SHA-256 digest
+ *                  with each 4-byte group reversed
+ * @return 0 for success
+ */
+int
+libxrdp_rdpeudp_cookie_hash(const char *cookie, char *hash);
+
+/**
+ * Lets libxrdp offer the client a UDP side channel
+ *
+ * Called by the xrdp process when its parent listens on UDP. The parent
+ * routes a client SYN carrying this cookie's hash to this session.
+ *
+ * @param session xrdp session
+ * @param cookie 16-byte securityCookie to send to the client
+ */
+void
+libxrdp_enable_multitransport(struct xrdp_session *session,
+                              const char *cookie);
+
+/**
+ * Hands libxrdp a UDP socket for the side channel
+ *
+ * @param session xrdp session
+ * @param sck UDP socket connected to the client. libxrdp owns it after
+ *            this call
+ * @param syn The client SYN datagram received on the listening socket
+ * @param syn_len Length of syn
+ * @return 0 if the socket is accepted
+ */
+int
+libxrdp_udp_attach(struct xrdp_session *session, int sck,
+                   const char *syn, int syn_len);
+
+/**
+ * Adds the UDP side channel's socket, if any, to a wait list, and
+ * shortens *timeout to its next timer
+ */
+int
+libxrdp_udp_get_wait_objs(struct xrdp_session *session, tbus *objs,
+                          int *count, int *timeout);
+
+/**
+ * Processes datagrams and timers on the UDP side channel, if any
+ *
+ * @return non-zero if the RDP connection can't go on
+ */
+int
+libxrdp_udp_check_wait_objs(struct xrdp_session *session);
+
 #endif

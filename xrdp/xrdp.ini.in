@@ -118,6 +118,12 @@ max_bpp=32
 new_cursors=true
 ; fastpath - can be 'input', 'output', 'both', 'none'
 use_fastpath=both
+; Offer clients a reliable UDP side channel ([MS-RDPBCGR] multitransport),
+; on the same port number as TCP, so allow UDP through any firewall too.
+; Needs security_layer=tls or negotiate, and fork=true. It is only offered
+; to clients which support soft-sync, which move dynamic virtual channels,
+; such as graphics (GFX), to it; everything else stays on TCP. Experimental
+#enable_multitransport=false
 ; when true, userid/password *must* be passed on cmd line. If the password
 ; is incorrect, the login will fail
 #require_credentials=true
