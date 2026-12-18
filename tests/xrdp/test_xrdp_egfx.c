@@ -444,11 +444,850 @@ START_TEST(test_xrdp_egfx_reset_graphics__too_many_monitors)
 END_TEST
 
 /******************************************************************************/
+/* As check_pdu(), for an array of expected bytes */
+#define CHECK_STREAM(s, expected) \
+    check_pdu((s), (expected), sizeof(expected))
+
+/******************************************************************************/
+/* Sets up a stream for reading a PDU from the client */
+static void
+set_in_stream(struct stream *s, const unsigned char *data, int len)
+{
+    g_memset(s, 0, sizeof(*s));
+    s->data = (char *)data;
+    s->p = s->data;
+    s->end = s->data + len;
+    s->size = len;
+}
+
+/******************************************************************************/
+struct caps_result
+{
+    int calls;
+    int num_caps;
+    int versions[8];
+    int flags[8];
+};
+
+static int
+test_caps_advertise(void *user, int num_caps, int *version, int *flags)
+{
+    struct caps_result *result = (struct caps_result *)user;
+    int i;
+
+    ++result->calls;
+    result->num_caps = num_caps;
+    for (i = 0; i < num_caps && i < 8; ++i)
+    {
+        result->versions[i] = version[i];
+        result->flags[i] = flags[i];
+    }
+    return 0;
+}
+
+/******************************************************************************/
+struct ack_result
+{
+    int calls;
+    uint32_t queue_depth;
+    int frame_id;
+    int frames_decoded;
+};
+
+static int
+test_frame_ack(void *user, uint32_t queue_depth, int frame_id,
+               int frames_decoded)
+{
+    struct ack_result *result = (struct ack_result *)user;
+
+    ++result->calls;
+    result->queue_depth = queue_depth;
+    result->frame_id = frame_id;
+    result->frames_decoded = frames_decoded;
+    return 0;
+}
+
+/******************************************************************************/
+/* RDPGFX_CAPS_CONFIRM_PDU */
+START_TEST(test_xrdp_egfx_capsconfirm)
+{
+    static const unsigned char expected[] =
+    {
+        0xE0, 0x04,
+        0x13, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00,
+        0x01, 0x07, 0x0A, 0x00, /* version */
+        0x04, 0x00, 0x00, 0x00, /* capsDataLength */
+        0x20, 0x00, 0x00, 0x00  /* flags */
+    };
+
+    CHECK_STREAM(xrdp_egfx_capsconfirm(NULL, XR_RDPGFX_CAPVERSION_107,
+                                       XR_RDPGFX_CAPS_FLAG_AVC_DISABLED),
+                 expected);
+}
+END_TEST
+
+/******************************************************************************/
+/* RDPGFX_CAPS_CONFIRM_PDU containing RDPGFX_CAPSET_VERSION101 */
+START_TEST(test_xrdp_egfx_capsconfirm_version101)
+{
+    static const unsigned char expected[] =
+    {
+        0xE0, 0x04,
+        0x13, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00,
+        0x00, 0x01, 0x0A, 0x00, /* version */
+        0x10, 0x00, 0x00, 0x00, /* capsDataLength */
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* reserved */
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+    };
+
+    /* The flags are ignored for this version */
+    CHECK_STREAM(xrdp_egfx_capsconfirm(NULL, XR_RDPGFX_CAPVERSION_101,
+                                       0x12345678),
+                 expected);
+}
+END_TEST
+
+/******************************************************************************/
+/* Checks the fixed part of a RDPGFX_RESET_GRAPHICS_PDU. The PDU is always
+   340 bytes long, whatever the number of monitors */
+static void
+check_reset_graphics(struct stream *s, int width, int height,
+                     int monitor_count)
+{
+    unsigned char *p;
+    int i;
+
+    ck_assert_ptr_nonnull(s);
+    ck_assert_int_eq((int)(s->end - s->data), 2 + 340);
+    p = (unsigned char *)s->data;
+    ck_assert_int_eq(p[0], 0xE0);
+    ck_assert_int_eq(p[1], 0x04);
+    p += 2;
+    /* cmdId */
+    ck_assert_int_eq(p[0] | (p[1] << 8), XR_RDPGFX_CMDID_RESETGRAPHICS);
+    /* flags */
+    ck_assert_int_eq(p[2] | (p[3] << 8), 0);
+    /* pduLength */
+    ck_assert_int_eq(p[4] | (p[5] << 8) | (p[6] << 16) | (p[7] << 24), 340);
+    ck_assert_int_eq(p[8] | (p[9] << 8) | (p[10] << 16) | (p[11] << 24),
+                     width);
+    ck_assert_int_eq(p[12] | (p[13] << 8) | (p[14] << 16) | (p[15] << 24),
+                     height);
+    ck_assert_int_eq(p[16] | (p[17] << 8) | (p[18] << 16) | (p[19] << 24),
+                     monitor_count);
+    /* Everything after the monitor definitions is padding */
+    for (i = 20 + monitor_count * 20; i < 340; ++i)
+    {
+        ck_assert_msg(p[i] == 0, "pad byte %d is 0x%02x", i, p[i]);
+    }
+}
+
+/******************************************************************************/
+START_TEST(test_xrdp_egfx_reset_graphics_max_monitors)
+{
+    static const unsigned char expected_last_monitor[] =
+    {
+        0x00, 0x3C, 0x00, 0x00, /* left */
+        0x00, 0x00, 0x00, 0x00, /* top */
+        0xFF, 0x3F, 0x00, 0x00, /* right */
+        0xFF, 0x02, 0x00, 0x00, /* bottom */
+        0x00, 0x00, 0x00, 0x00  /* flags */
+    };
+    struct monitor_info mi[17];
+    struct stream *s;
+    int i;
+
+    g_memset(mi, 0, sizeof(mi));
+    for (i = 0; i < 17; ++i)
+    {
+        mi[i].left = i * 1024;
+        mi[i].right = mi[i].left + 1023;
+        mi[i].bottom = 767;
+        mi[i].is_primary = (i == 0);
+    }
+
+    /* 16 monitors exactly fill the PDU */
+    s = xrdp_egfx_reset_graphics(NULL, 16 * 1024, 768, 16, mi);
+    check_reset_graphics(s, 16 * 1024, 768, 16);
+    ck_assert_int_eq(g_memcmp(s->data + 2 + 20 + 15 * 20,
+                              expected_last_monitor,
+                              sizeof(expected_last_monitor)), 0);
+    free_stream(s);
+
+    /* More than that can't be sent */
+    ck_assert_ptr_null(xrdp_egfx_reset_graphics(NULL, 17 * 1024, 768,
+                       17, mi));
+}
+END_TEST
+
+/******************************************************************************/
+/* RDPGFX_DELETE_ENCODING_CONTEXT_PDU */
+START_TEST(test_xrdp_egfx_delete_encoding_context)
+{
+    static const unsigned char expected[] =
+    {
+        0xE0, 0x04,
+        0x03, 0x00, 0x00, 0x00, 0x0E, 0x00, 0x00, 0x00,
+        0x05, 0x00,             /* surfaceId */
+        0xD4, 0xC3, 0xB2, 0xA1  /* codecContextId */
+    };
+
+    CHECK_STREAM(xrdp_egfx_delete_encoding_context(NULL, 5, 0xA1B2C3D4),
+                 expected);
+}
+END_TEST
+
+/******************************************************************************/
+/* RDPGFX_SURFACE_TO_CACHE_PDU */
+START_TEST(test_xrdp_egfx_surface_to_cache)
+{
+    static const unsigned char expected[] =
+    {
+        0xE0, 0x04,
+        0x06, 0x00, 0x00, 0x00, 0x1C, 0x00, 0x00, 0x00,
+        0x05, 0x00,             /* surfaceId */
+        0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, /* cacheKey */
+        0x02, 0x01,             /* cacheSlot */
+        0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x04, 0x00 /* rectSrc */
+    };
+    static const struct xrdp_egfx_rect src_rect = {1, 2, 3, 4};
+
+    CHECK_STREAM(xrdp_egfx_surface_to_cache(NULL, 5, 0x1122334455667788ULL,
+                                            0x0102, &src_rect),
+                 expected);
+}
+END_TEST
+
+/******************************************************************************/
+/* RDPGFX_CACHE_TO_SURFACE_PDU */
+START_TEST(test_xrdp_egfx_cache_to_surface)
+{
+    static const unsigned char expected[] =
+    {
+        0xE0, 0x04,
+        0x07, 0x00, 0x00, 0x00, 0x16, 0x00, 0x00, 0x00,
+        0x02, 0x01,             /* cacheSlot */
+        0x05, 0x00,             /* surfaceId */
+        0x02, 0x00,             /* destPtsCount */
+        0x0A, 0x00, 0x14, 0x00,
+        0x1E, 0x00, 0x28, 0x00
+    };
+    static const unsigned char expected_no_points[] =
+    {
+        0xE0, 0x04,
+        0x07, 0x00, 0x00, 0x00, 0x0E, 0x00, 0x00, 0x00,
+        0x02, 0x01,             /* cacheSlot */
+        0x05, 0x00,             /* surfaceId */
+        0x00, 0x00              /* destPtsCount */
+    };
+    static const struct xrdp_egfx_point pts[] =
+    {
+        {10, 20}, {30, 40}
+    };
+
+    CHECK_STREAM(xrdp_egfx_cache_to_surface(NULL, 0x0102, 5, 2, pts),
+                 expected);
+    CHECK_STREAM(xrdp_egfx_cache_to_surface(NULL, 0x0102, 5, 0, NULL),
+                 expected_no_points);
+
+    /* destPtsCount is a 16-bit field */
+    ck_assert_ptr_null(xrdp_egfx_cache_to_surface(NULL, 0x0102, 5, -1, pts));
+    ck_assert_ptr_null(xrdp_egfx_cache_to_surface(NULL, 0x0102, 5,
+                       0x10000, pts));
+}
+END_TEST
+
+/******************************************************************************/
+/* RDPGFX_EVICT_CACHE_ENTRY_PDU */
+START_TEST(test_xrdp_egfx_evict_cache_entry)
+{
+    static const unsigned char expected[] =
+    {
+        0xE0, 0x04,
+        0x08, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x00, 0x00,
+        0x02, 0x01              /* cacheSlot */
+    };
+
+    CHECK_STREAM(xrdp_egfx_evict_cache_entry(NULL, 0x0102), expected);
+}
+END_TEST
+
+/******************************************************************************/
+/* RDPGFX_CACHE_IMPORT_REPLY_PDU */
+START_TEST(test_xrdp_egfx_cache_import_reply)
+{
+    static const unsigned char expected_none[] =
+    {
+        0xE0, 0x04,
+        0x11, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x00, 0x00,
+        0x00, 0x00              /* importedEntriesCount */
+    };
+    static const unsigned char expected_two[] =
+    {
+        0xE0, 0x04,
+        0x11, 0x00, 0x00, 0x00, 0x0E, 0x00, 0x00, 0x00,
+        0x02, 0x00,             /* importedEntriesCount */
+        0x01, 0x00,             /* cacheSlots */
+        0x03, 0x02
+    };
+    static const uint16_t slots[] = {1, 0x0203};
+
+    CHECK_STREAM(xrdp_egfx_cache_import_reply(NULL, 0, NULL), expected_none);
+    CHECK_STREAM(xrdp_egfx_cache_import_reply(NULL, 2, slots), expected_two);
+
+    /* Can't import more entries than the client is allowed to offer */
+    ck_assert_ptr_null(xrdp_egfx_cache_import_reply(NULL, -1, slots));
+    ck_assert_ptr_null(
+        xrdp_egfx_cache_import_reply(NULL,
+                                     XR_RDPGFX_CACHE_IMPORT_OFFER_LIMIT,
+                                     slots));
+}
+END_TEST
+
+/******************************************************************************/
+/* RDPGFX_MAP_SURFACE_TO_WINDOW_PDU */
+START_TEST(test_xrdp_egfx_map_surface_to_window)
+{
+    static const unsigned char expected[] =
+    {
+        0xE0, 0x04,
+        0x15, 0x00, 0x00, 0x00, 0x1A, 0x00, 0x00, 0x00,
+        0x05, 0x00,             /* surfaceId */
+        0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, /* windowId */
+        0x20, 0x03, 0x00, 0x00, /* mappedWidth */
+        0x58, 0x02, 0x00, 0x00  /* mappedHeight */
+    };
+
+    CHECK_STREAM(xrdp_egfx_map_surface_to_window(NULL, 5,
+                 0x1122334455667788ULL,
+                 800, 600),
+                 expected);
+}
+END_TEST
+
+/******************************************************************************/
+/* RDPGFX_MAP_SURFACE_TO_SCALED_OUTPUT_PDU */
+START_TEST(test_xrdp_egfx_map_surface_to_scaled_output)
+{
+    static const unsigned char expected[] =
+    {
+        0xE0, 0x04,
+        0x17, 0x00, 0x00, 0x00, 0x1C, 0x00, 0x00, 0x00,
+        0x05, 0x00,             /* surfaceId */
+        0x00, 0x00,             /* reserved */
+        0x10, 0x00, 0x00, 0x00, /* outputOriginX */
+        0x20, 0x00, 0x00, 0x00, /* outputOriginY */
+        0x80, 0x07, 0x00, 0x00, /* targetWidth */
+        0x38, 0x04, 0x00, 0x00  /* targetHeight */
+    };
+
+    CHECK_STREAM(xrdp_egfx_map_surface_to_scaled_output(NULL, 5, 0x10, 0x20,
+                 1920, 1080),
+                 expected);
+}
+END_TEST
+
+/******************************************************************************/
+/* RDPGFX_MAP_SURFACE_TO_SCALED_WINDOW_PDU */
+START_TEST(test_xrdp_egfx_map_surface_to_scaled_window)
+{
+    static const unsigned char expected[] =
+    {
+        0xE0, 0x04,
+        0x18, 0x00, 0x00, 0x00, 0x22, 0x00, 0x00, 0x00,
+        0x05, 0x00,             /* surfaceId */
+        0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, /* windowId */
+        0x20, 0x03, 0x00, 0x00, /* mappedWidth */
+        0x58, 0x02, 0x00, 0x00, /* mappedHeight */
+        0x40, 0x06, 0x00, 0x00, /* targetWidth */
+        0xB0, 0x04, 0x00, 0x00  /* targetHeight */
+    };
+
+    CHECK_STREAM(xrdp_egfx_map_surface_to_scaled_window(NULL, 5,
+                 0x1122334455667788ULL,
+                 800, 600, 1600, 1200),
+                 expected);
+}
+END_TEST
+
+/******************************************************************************/
+START_TEST(test_xrdp_egfx_caps_confirm_flags)
+{
+    const int thin = XR_RDPGFX_CAPS_FLAG_THINCLIENT;
+    const int small = XR_RDPGFX_CAPS_FLAG_SMALL_CACHE;
+    const int avc420 = XR_RDPGFX_CAPS_FLAG_AVC420_ENABLED;
+    const int avc_off = XR_RDPGFX_CAPS_FLAG_AVC_DISABLED;
+    const int avc_thin = XR_RDPGFX_CAPS_FLAG_AVC_THINCLIENT;
+    const int no_scale = XR_RDPGFX_CAPS_FLAG_SCALEDMAP_DISABLE;
+
+    /* Version 8 has no codec flags */
+    ck_assert_int_eq(
+        xrdp_egfx_caps_confirm_flags(XR_RDPGFX_CAPVERSION_8, thin, 0),
+        thin);
+    ck_assert_int_eq(
+        xrdp_egfx_caps_confirm_flags(XR_RDPGFX_CAPVERSION_8, small, 1),
+        small);
+
+    /* Version 8.1 says whether AVC420 will be used */
+    ck_assert_int_eq(
+        xrdp_egfx_caps_confirm_flags(XR_RDPGFX_CAPVERSION_81,
+                                     small | avc420, 1),
+        small | avc420);
+    ck_assert_int_eq(
+        xrdp_egfx_caps_confirm_flags(XR_RDPGFX_CAPVERSION_81,
+                                     small | avc420, 0),
+        small);
+    ck_assert_int_eq(
+        xrdp_egfx_caps_confirm_flags(XR_RDPGFX_CAPVERSION_81, thin, 0),
+        thin);
+
+    /* Version 10.1 has no flags */
+    ck_assert_int_eq(
+        xrdp_egfx_caps_confirm_flags(XR_RDPGFX_CAPVERSION_101, 0x1234, 0),
+        0);
+    ck_assert_int_eq(
+        xrdp_egfx_caps_confirm_flags(XR_RDPGFX_CAPVERSION_101, 0x1234, 1),
+        0);
+
+    /* Version 10 and later say whether AVC is not being used */
+    ck_assert_int_eq(
+        xrdp_egfx_caps_confirm_flags(XR_RDPGFX_CAPVERSION_10, 0, 1),
+        0);
+    ck_assert_int_eq(
+        xrdp_egfx_caps_confirm_flags(XR_RDPGFX_CAPVERSION_10, 0, 0),
+        avc_off);
+    ck_assert_int_eq(
+        xrdp_egfx_caps_confirm_flags(XR_RDPGFX_CAPVERSION_102,
+                                     small | avc_off, 0),
+        small | avc_off);
+    ck_assert_int_eq(
+        xrdp_egfx_caps_confirm_flags(XR_RDPGFX_CAPVERSION_107,
+                                     small | avc_thin | no_scale, 1),
+        small | avc_thin | no_scale);
+    /* AVC_THINCLIENT can't be set along with AVC_DISABLED */
+    ck_assert_int_eq(
+        xrdp_egfx_caps_confirm_flags(XR_RDPGFX_CAPVERSION_107,
+                                     small | avc_thin | no_scale, 0),
+        small | avc_off | no_scale);
+}
+END_TEST
+
+/******************************************************************************/
+START_TEST(test_xrdp_egfx_get_max_cache_slots)
+{
+    struct xrdp_egfx egfx;
+
+    g_memset(&egfx, 0, sizeof(egfx));
+    /* Capabilities not confirmed */
+    ck_assert_int_eq(xrdp_egfx_get_max_cache_slots(&egfx), 0);
+
+    egfx.caps_version = XR_RDPGFX_CAPVERSION_8;
+    egfx.caps_flags = 0;
+    ck_assert_int_eq(xrdp_egfx_get_max_cache_slots(&egfx), 25600);
+    egfx.caps_flags = XR_RDPGFX_CAPS_FLAG_THINCLIENT;
+    ck_assert_int_eq(xrdp_egfx_get_max_cache_slots(&egfx), 4096);
+
+    egfx.caps_version = XR_RDPGFX_CAPVERSION_81;
+    egfx.caps_flags = XR_RDPGFX_CAPS_FLAG_SMALL_CACHE |
+                      XR_RDPGFX_CAPS_FLAG_AVC420_ENABLED;
+    ck_assert_int_eq(xrdp_egfx_get_max_cache_slots(&egfx), 4096);
+    egfx.caps_flags = XR_RDPGFX_CAPS_FLAG_AVC420_ENABLED;
+    ck_assert_int_eq(xrdp_egfx_get_max_cache_slots(&egfx), 25600);
+
+    egfx.caps_version = XR_RDPGFX_CAPVERSION_101;
+    egfx.caps_flags = 0;
+    ck_assert_int_eq(xrdp_egfx_get_max_cache_slots(&egfx), 25600);
+
+    /* Version 10.3 always has the small cache */
+    egfx.caps_version = XR_RDPGFX_CAPVERSION_103;
+    egfx.caps_flags = 0;
+    ck_assert_int_eq(xrdp_egfx_get_max_cache_slots(&egfx), 4096);
+
+    egfx.caps_version = XR_RDPGFX_CAPVERSION_107;
+    egfx.caps_flags = XR_RDPGFX_CAPS_FLAG_AVC_DISABLED;
+    ck_assert_int_eq(xrdp_egfx_get_max_cache_slots(&egfx), 25600);
+    egfx.caps_flags |= XR_RDPGFX_CAPS_FLAG_SMALL_CACHE;
+    ck_assert_int_eq(xrdp_egfx_get_max_cache_slots(&egfx), 4096);
+}
+END_TEST
+
+/******************************************************************************/
+START_TEST(test_xrdp_egfx_scaled_map_supported)
+{
+    struct xrdp_egfx egfx;
+
+    g_memset(&egfx, 0, sizeof(egfx));
+    ck_assert_int_eq(xrdp_egfx_scaled_map_supported(&egfx), 0);
+
+    egfx.caps_version = XR_RDPGFX_CAPVERSION_106;
+    ck_assert_int_eq(xrdp_egfx_scaled_map_supported(&egfx), 0);
+
+    egfx.caps_version = XR_RDPGFX_CAPVERSION_107;
+    ck_assert_int_eq(xrdp_egfx_scaled_map_supported(&egfx), 1);
+
+    egfx.caps_flags = XR_RDPGFX_CAPS_FLAG_SCALEDMAP_DISABLE;
+    ck_assert_int_eq(xrdp_egfx_scaled_map_supported(&egfx), 0);
+}
+END_TEST
+
+/******************************************************************************/
+/* Cache slots the client doesn't have are rejected before anything
+   is sent */
+START_TEST(test_xrdp_egfx_send_cache_checks)
+{
+    static const struct xrdp_egfx_rect src_rect = {1, 2, 3, 4};
+    static const struct xrdp_egfx_point pt = {10, 20};
+    struct xrdp_egfx egfx;
+
+    /* There's no session in this structure, so anything which
+       gets past the checks will fail the test by crashing */
+    g_memset(&egfx, 0, sizeof(egfx));
+
+    /* Cache slots are one-based */
+    egfx.caps_version = XR_RDPGFX_CAPVERSION_107;
+    egfx.caps_flags = XR_RDPGFX_CAPS_FLAG_SMALL_CACHE;
+    ck_assert_int_ne(xrdp_egfx_send_surface_to_cache(&egfx, 1, 99, 0,
+                     &src_rect), 0);
+    ck_assert_int_ne(xrdp_egfx_send_surface_to_cache(&egfx, 1, 99, 4097,
+                     &src_rect), 0);
+    ck_assert_int_ne(xrdp_egfx_send_cache_to_surface(&egfx, 0, 1, 1, &pt), 0);
+    ck_assert_int_ne(xrdp_egfx_send_cache_to_surface(&egfx, 4097, 1, 1, &pt),
+                     0);
+    ck_assert_int_ne(xrdp_egfx_send_evict_cache_entry(&egfx, 0), 0);
+    ck_assert_int_ne(xrdp_egfx_send_evict_cache_entry(&egfx, 4097), 0);
+}
+END_TEST
+
+/******************************************************************************/
+/* A scaled mapping isn't sent to a client which has said
+   it doesn't support them */
+START_TEST(test_xrdp_egfx_send_scaled_output_check)
+{
+    struct xrdp_egfx egfx;
+
+    /* There's no session in this structure, so anything which
+       gets past the check will fail the test by crashing */
+    g_memset(&egfx, 0, sizeof(egfx));
+    egfx.caps_version = XR_RDPGFX_CAPVERSION_107;
+    egfx.caps_flags = XR_RDPGFX_CAPS_FLAG_SCALEDMAP_DISABLE;
+    ck_assert_int_ne(
+        xrdp_egfx_send_map_surface_to_scaled_output(&egfx, 1, 0, 0,
+                800, 600), 0);
+}
+END_TEST
+
+/******************************************************************************/
+START_TEST(test_xrdp_egfx_send_scaled_window_check)
+{
+    struct xrdp_egfx egfx;
+
+    /* There's no session in this structure, so anything which
+       gets past the check will fail the test by crashing */
+    g_memset(&egfx, 0, sizeof(egfx));
+    egfx.caps_version = XR_RDPGFX_CAPVERSION_107;
+    egfx.caps_flags = XR_RDPGFX_CAPS_FLAG_SCALEDMAP_DISABLE;
+    ck_assert_int_ne(
+        xrdp_egfx_send_map_surface_to_scaled_window(&egfx, 1, 99, 400, 300,
+                800, 600), 0);
+}
+END_TEST
+
+/******************************************************************************/
+/* RDPGFX_CAPS_ADVERTISE_PDU */
+START_TEST(test_xrdp_egfx_process_caps_advertise)
+{
+    static const unsigned char pdu[] =
+    {
+        0x12, 0x00, 0x00, 0x00, 0x56, 0x00, 0x00, 0x00,
+        0x05, 0x00,             /* capsSetCount */
+        /* RDPGFX_CAPSET_VERSION8 */
+        0x04, 0x00, 0x08, 0x00, 0x04, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00,
+        /* RDPGFX_CAPSET_VERSION101 */
+        0x00, 0x01, 0x0A, 0x00, 0x10, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        /* A capability set we don't know about, with more data
+           than we are able to make use of */
+        0x00, 0x00, 0x0B, 0x00, 0x08, 0x00, 0x00, 0x00,
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        /* RDPGFX_CAPSET_VERSION101 of the wrong length */
+        0x00, 0x01, 0x0A, 0x00, 0x04, 0x00, 0x00, 0x00,
+        0xFF, 0xFF, 0xFF, 0xFF,
+        /* RDPGFX_CAPSET_VERSION107 */
+        0x01, 0x07, 0x0A, 0x00, 0x04, 0x00, 0x00, 0x00,
+        0x20, 0x00, 0x00, 0x00
+    };
+    struct xrdp_egfx egfx;
+    struct caps_result result;
+    struct stream s;
+
+    ck_assert_int_eq((int)sizeof(pdu), 0x56);
+
+    g_memset(&egfx, 0, sizeof(egfx));
+    g_memset(&result, 0, sizeof(result));
+    egfx.user = &result;
+    egfx.caps_advertise = test_caps_advertise;
+
+    set_in_stream(&s, pdu, sizeof(pdu));
+    ck_assert_int_eq(xrdp_egfx_process(&egfx, &s), 0);
+
+    ck_assert_int_eq(result.calls, 1);
+    ck_assert_int_eq(result.num_caps, 3);
+    ck_assert_int_eq(result.versions[0], XR_RDPGFX_CAPVERSION_8);
+    ck_assert_int_eq(result.flags[0], XR_RDPGFX_CAPS_FLAG_SMALL_CACHE);
+    ck_assert_int_eq(result.versions[1], XR_RDPGFX_CAPVERSION_101);
+    ck_assert_int_eq(result.flags[1], 0);
+    ck_assert_int_eq(result.versions[2], XR_RDPGFX_CAPVERSION_107);
+    ck_assert_int_eq(result.flags[2], XR_RDPGFX_CAPS_FLAG_AVC_DISABLED);
+}
+END_TEST
+
+/******************************************************************************/
+START_TEST(test_xrdp_egfx_process_caps_advertise_bad)
+{
+    /* Two capability sets promised, but only one present */
+    static const unsigned char pdu_short[] =
+    {
+        0x12, 0x00, 0x00, 0x00, 0x16, 0x00, 0x00, 0x00,
+        0x02, 0x00,             /* capsSetCount */
+        0x04, 0x00, 0x08, 0x00, 0x04, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00
+    };
+    /* capsDataLength runs off the end of the PDU */
+    static const unsigned char pdu_bad_length[] =
+    {
+        0x12, 0x00, 0x00, 0x00, 0x16, 0x00, 0x00, 0x00,
+        0x01, 0x00,             /* capsSetCount */
+        0x04, 0x00, 0x08, 0x00, 0x05, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00
+    };
+    static const unsigned char pdu_no_sets[] =
+    {
+        0x12, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x00, 0x00,
+        0x00, 0x00              /* capsSetCount */
+    };
+    static const unsigned char pdu_no_count[] =
+    {
+        0x12, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00
+    };
+    struct xrdp_egfx egfx;
+    struct caps_result result;
+    struct stream s;
+
+    g_memset(&egfx, 0, sizeof(egfx));
+    g_memset(&result, 0, sizeof(result));
+    egfx.user = &result;
+    egfx.caps_advertise = test_caps_advertise;
+
+    set_in_stream(&s, pdu_short, sizeof(pdu_short));
+    ck_assert_int_ne(xrdp_egfx_process(&egfx, &s), 0);
+    set_in_stream(&s, pdu_bad_length, sizeof(pdu_bad_length));
+    ck_assert_int_ne(xrdp_egfx_process(&egfx, &s), 0);
+    set_in_stream(&s, pdu_no_sets, sizeof(pdu_no_sets));
+    ck_assert_int_ne(xrdp_egfx_process(&egfx, &s), 0);
+    set_in_stream(&s, pdu_no_count, sizeof(pdu_no_count));
+    ck_assert_int_ne(xrdp_egfx_process(&egfx, &s), 0);
+
+    ck_assert_int_eq(result.calls, 0);
+}
+END_TEST
+
+/******************************************************************************/
+/* RDPGFX_FRAME_ACKNOWLEDGE_PDU */
+START_TEST(test_xrdp_egfx_process_frame_ack)
+{
+    /* Two acks in the same message. The second one is asking
+       for acks to be suspended */
+    static const unsigned char pdu[] =
+    {
+        0x0D, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00, /* queueDepth */
+        0x44, 0x33, 0x22, 0x11, /* frameId */
+        0x10, 0x00, 0x00, 0x00, /* totalFramesDecoded */
+
+        0x0D, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00,
+        0xFF, 0xFF, 0xFF, 0xFF, /* queueDepth */
+        0x45, 0x33, 0x22, 0x11, /* frameId */
+        0x11, 0x00, 0x00, 0x00  /* totalFramesDecoded */
+    };
+    struct xrdp_egfx egfx;
+    struct ack_result result;
+    struct stream s;
+
+    g_memset(&egfx, 0, sizeof(egfx));
+    g_memset(&result, 0, sizeof(result));
+    egfx.user = &result;
+    egfx.frame_ack = test_frame_ack;
+
+    /* First PDU only */
+    set_in_stream(&s, pdu, 20);
+    ck_assert_int_eq(xrdp_egfx_process(&egfx, &s), 0);
+    ck_assert_int_eq(result.calls, 1);
+    ck_assert_int_eq(result.queue_depth, 2);
+    ck_assert_int_eq(result.frame_id, 0x11223344);
+    ck_assert_int_eq(result.frames_decoded, 16);
+
+    /* Both PDUs */
+    g_memset(&result, 0, sizeof(result));
+    set_in_stream(&s, pdu, sizeof(pdu));
+    ck_assert_int_eq(xrdp_egfx_process(&egfx, &s), 0);
+    ck_assert_int_eq(result.calls, 2);
+    ck_assert_int_eq(result.queue_depth == XR_SUSPEND_FRAME_ACKNOWLEDGEMENT,
+                     1);
+    ck_assert_int_eq(result.frame_id, 0x11223345);
+    ck_assert_int_eq(result.frames_decoded, 17);
+}
+END_TEST
+
+/******************************************************************************/
+START_TEST(test_xrdp_egfx_process_bad_pdu)
+{
+    /* frame ack which is too short */
+    static const unsigned char pdu_short_ack[] =
+    {
+        0x0D, 0x00, 0x00, 0x00, 0x0C, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00
+    };
+    /* pduLength smaller than the RDPGFX_HEADER */
+    static const unsigned char pdu_small_length[] =
+    {
+        0x0D, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00
+    };
+    /* pduLength bigger than the data received */
+    static const unsigned char pdu_big_length[] =
+    {
+        0x0D, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00
+    };
+    struct xrdp_egfx egfx;
+    struct ack_result result;
+    struct stream s;
+
+    g_memset(&egfx, 0, sizeof(egfx));
+    g_memset(&result, 0, sizeof(result));
+    egfx.user = &result;
+    egfx.frame_ack = test_frame_ack;
+
+    set_in_stream(&s, pdu_short_ack, sizeof(pdu_short_ack));
+    ck_assert_int_ne(xrdp_egfx_process(&egfx, &s), 0);
+    set_in_stream(&s, pdu_small_length, sizeof(pdu_small_length));
+    ck_assert_int_ne(xrdp_egfx_process(&egfx, &s), 0);
+    set_in_stream(&s, pdu_big_length, sizeof(pdu_big_length));
+    ck_assert_int_ne(xrdp_egfx_process(&egfx, &s), 0);
+
+    ck_assert_int_eq(result.calls, 0);
+}
+END_TEST
+
+/******************************************************************************/
+/* PDUs we don't act on are skipped, and don't stop us
+   processing what comes after them */
+START_TEST(test_xrdp_egfx_process_ignored_pdus)
+{
+    static const unsigned char pdu[] =
+    {
+        /* RDPGFX_QOE_FRAME_ACKNOWLEDGE_PDU */
+        0x16, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00,
+        0x44, 0x33, 0x22, 0x11, /* frameId */
+        0x00, 0x10, 0x00, 0x00, /* timestamp */
+        0x01, 0x00,             /* timeDiffSE */
+        0x02, 0x00,             /* timeDiffEDR */
+        /* Not a PDU the client can send */
+        0xEE, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x00, 0x00,
+        0x01, 0x02,
+        /* RDPGFX_FRAME_ACKNOWLEDGE_PDU */
+        0x0D, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00, /* queueDepth */
+        0x44, 0x33, 0x22, 0x11, /* frameId */
+        0x10, 0x00, 0x00, 0x00  /* totalFramesDecoded */
+    };
+    struct xrdp_egfx egfx;
+    struct ack_result result;
+    struct stream s;
+
+    g_memset(&egfx, 0, sizeof(egfx));
+    g_memset(&result, 0, sizeof(result));
+    egfx.user = &result;
+    egfx.frame_ack = test_frame_ack;
+
+    set_in_stream(&s, pdu, sizeof(pdu));
+    ck_assert_int_eq(xrdp_egfx_process(&egfx, &s), 0);
+    ck_assert_int_eq(result.calls, 1);
+    ck_assert_int_eq(result.frame_id, 0x11223344);
+}
+END_TEST
+
+/******************************************************************************/
+/* RDPGFX_CACHE_IMPORT_OFFER_PDU */
+START_TEST(test_xrdp_egfx_process_cache_import_offer)
+{
+    static const unsigned char pdu[] =
+    {
+        0x10, 0x00, 0x00, 0x00, 0x22, 0x00, 0x00, 0x00,
+        0x02, 0x00,             /* cacheEntriesCount */
+        0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, /* cacheKey */
+        0x00, 0x10, 0x00, 0x00, /* bitmapLength */
+        0x89, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, /* cacheKey */
+        0x00, 0x20, 0x00, 0x00  /* bitmapLength */
+    };
+    /* Two entries promised, but only one present */
+    static const unsigned char pdu_short[] =
+    {
+        0x10, 0x00, 0x00, 0x00, 0x16, 0x00, 0x00, 0x00,
+        0x02, 0x00,             /* cacheEntriesCount */
+        0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, /* cacheKey */
+        0x00, 0x10, 0x00, 0x00  /* bitmapLength */
+    };
+    static const unsigned char pdu_no_count[] =
+    {
+        0x10, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00
+    };
+    struct xrdp_egfx egfx;
+    struct stream s;
+    unsigned char *pdu_too_many;
+    const int too_many = XR_RDPGFX_CACHE_IMPORT_OFFER_LIMIT;
+    const int too_many_len = 8 + 2 + too_many * 12;
+
+    ck_assert_int_eq((int)sizeof(pdu), 0x22);
+
+    /* Capabilities haven't been confirmed, so the offer is checked,
+       but no reply is sent. That's just as well, as there's no session
+       here to send it on */
+    g_memset(&egfx, 0, sizeof(egfx));
+
+    set_in_stream(&s, pdu, sizeof(pdu));
+    ck_assert_int_eq(xrdp_egfx_process(&egfx, &s), 0);
+
+    set_in_stream(&s, pdu_short, sizeof(pdu_short));
+    ck_assert_int_ne(xrdp_egfx_process(&egfx, &s), 0);
+    set_in_stream(&s, pdu_no_count, sizeof(pdu_no_count));
+    ck_assert_int_ne(xrdp_egfx_process(&egfx, &s), 0);
+
+    /* The number of entries is limited, even if they are all present */
+    pdu_too_many = g_new0(unsigned char, too_many_len);
+    ck_assert_ptr_nonnull(pdu_too_many);
+    pdu_too_many[0] = 0x10;
+    pdu_too_many[4] = too_many_len & 0xFF;
+    pdu_too_many[5] = (too_many_len >> 8) & 0xFF;
+    pdu_too_many[6] = (too_many_len >> 16) & 0xFF;
+    pdu_too_many[8] = too_many & 0xFF;
+    pdu_too_many[9] = (too_many >> 8) & 0xFF;
+    set_in_stream(&s, pdu_too_many, too_many_len);
+    ck_assert_int_ne(xrdp_egfx_process(&egfx, &s), 0);
+    g_free(pdu_too_many);
+}
+END_TEST
+
+/******************************************************************************/
 Suite *
 make_suite_egfx_base_functions(void)
 {
     Suite *s;
     TCase *tc_process_monitors;
+    TCase *tc_caps;
+    TCase *tc_process;
 
     s = suite_create("test_xrdp_egfx_base_functions");
 
@@ -479,7 +1318,40 @@ make_suite_egfx_base_functions(void)
     tcase_add_test(tc_process_monitors,
                    test_xrdp_egfx_reset_graphics__too_many_monitors);
 
+    tcase_add_test(tc_process_monitors, test_xrdp_egfx_capsconfirm);
+    tcase_add_test(tc_process_monitors, test_xrdp_egfx_capsconfirm_version101);
+    tcase_add_test(tc_process_monitors,
+                   test_xrdp_egfx_reset_graphics_max_monitors);
+    tcase_add_test(tc_process_monitors,
+                   test_xrdp_egfx_delete_encoding_context);
+    tcase_add_test(tc_process_monitors, test_xrdp_egfx_surface_to_cache);
+    tcase_add_test(tc_process_monitors, test_xrdp_egfx_cache_to_surface);
+    tcase_add_test(tc_process_monitors, test_xrdp_egfx_evict_cache_entry);
+    tcase_add_test(tc_process_monitors, test_xrdp_egfx_cache_import_reply);
+    tcase_add_test(tc_process_monitors, test_xrdp_egfx_map_surface_to_window);
+    tcase_add_test(tc_process_monitors,
+                   test_xrdp_egfx_map_surface_to_scaled_output);
+    tcase_add_test(tc_process_monitors,
+                   test_xrdp_egfx_map_surface_to_scaled_window);
     suite_add_tcase(s, tc_process_monitors);
+
+    tc_caps = tcase_create("xrdp_egfx_capabilities");
+    tcase_add_test(tc_caps, test_xrdp_egfx_caps_confirm_flags);
+    tcase_add_test(tc_caps, test_xrdp_egfx_get_max_cache_slots);
+    tcase_add_test(tc_caps, test_xrdp_egfx_scaled_map_supported);
+    tcase_add_test(tc_caps, test_xrdp_egfx_send_cache_checks);
+    tcase_add_test(tc_caps, test_xrdp_egfx_send_scaled_output_check);
+    tcase_add_test(tc_caps, test_xrdp_egfx_send_scaled_window_check);
+    suite_add_tcase(s, tc_caps);
+
+    tc_process = tcase_create("xrdp_egfx_process");
+    tcase_add_test(tc_process, test_xrdp_egfx_process_caps_advertise);
+    tcase_add_test(tc_process, test_xrdp_egfx_process_caps_advertise_bad);
+    tcase_add_test(tc_process, test_xrdp_egfx_process_frame_ack);
+    tcase_add_test(tc_process, test_xrdp_egfx_process_bad_pdu);
+    tcase_add_test(tc_process, test_xrdp_egfx_process_ignored_pdus);
+    tcase_add_test(tc_process, test_xrdp_egfx_process_cache_import_offer);
+    suite_add_tcase(s, tc_process);
 
     return s;
 }
