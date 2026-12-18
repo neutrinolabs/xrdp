@@ -124,6 +124,15 @@ AC_ARG_ENABLE(neutrinordp, AS_HELP_STRING([--enable-neutrinordp],
               [], [enable_neutrinordp=no])
 AM_CONDITIONAL(XRDP_NEUTRINORDP, [test x$enable_neutrinordp = xyes])
 
+AC_ARG_ENABLE(freerdp, AS_HELP_STRING([--enable-freerdp],
+              [Build RDP proxy module using FreeRDP 3 (default: no)]),
+              [], [enable_freerdp=no])
+AM_CONDITIONAL(XRDP_FREERDP, [test x$enable_freerdp = xyes])
+if test "x$enable_neutrinordp" = "xyes" && test "x$enable_freerdp" = "xyes"
+then
+  AC_MSG_ERROR([--enable-neutrinordp and --enable-freerdp are mutually exclusive])
+fi
+
 AC_ARG_ENABLE(jpeg, AS_HELP_STRING([--enable-jpeg],
               [Build jpeg module (default: no)]),
               [], [enable_jpeg=no])
@@ -484,6 +493,8 @@ then
 fi
 
 AS_IF( [test "x$enable_neutrinordp" = "xyes"] , [PKG_CHECK_MODULES(FREERDP, freerdp >= 1.0.0)] )
+AS_IF( [test "x$enable_freerdp" = "xyes"] ,
+       [PKG_CHECK_MODULES(FREERDP3, [freerdp3 >= 3.0.0 winpr3 >= 3.0.0])] )
 
 # checking for libjpeg
 if test "x$enable_jpeg" = "xyes"
@@ -691,6 +702,7 @@ AC_CONFIG_FILES([
   libxrdp/Makefile
   Makefile
   neutrinordp/Makefile
+  freerdp/Makefile
   pkgconfig/Makefile
   pkgconfig/xrdp.pc
   pkgconfig/xrdp-uninstalled.pc
@@ -731,6 +743,7 @@ echo "  opus                            $enable_opus"
 echo "  fdkaac                          $enable_fdkaac"
 echo "  jpeg                            $enable_jpeg"
 echo "  turbo jpeg                      $enable_tjpeg"
+echo "  freerdp                         $enable_freerdp"
 echo "  rfxcodec                        $enable_rfxcodec"
 echo "  x264                            $enable_x264"
 echo "  openh264                        $enable_openh264"
