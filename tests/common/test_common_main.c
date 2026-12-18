@@ -8,6 +8,7 @@
 
 #include "log.h"
 #include "ssl_calls.h"
+#include "string_calls.h"
 
 #include "test_common.h"
 
@@ -41,11 +42,47 @@ bin_to_hex(const char *input, int length)
     return result;
 }
 
+int
+name_in_comma_separated_list(const char *name, const char *list)
+{
+    char rw_list[256];
+    strlcpy(rw_list, list, sizeof(rw_list));
+    char *saveptr;
+
+    char *token = strtok_r(rw_list, ",", &saveptr);
+    while (token != NULL)
+    {
+        if (strcmp(name, token) == 0)
+        {
+            return 1;
+        }
+        token = strtok_r(NULL, ",", &saveptr);
+    }
+    return 0;
+}
+
+
 static int
 run_suite(const char *test_name)
 {
+    int rv = 1;
     const char *env = getenv("TEST_NAME");
-    return (env == NULL || strcmp(env, test_name) == 0);
+
+    if (env != NULL)
+    {
+        if (env[0] == '!')
+        {
+            if (env[1] != '\0')
+            {
+                rv = !name_in_comma_separated_list(test_name, env + 1);
+            }
+        }
+        else if (env[0] != '\0')
+        {
+            rv = name_in_comma_separated_list(test_name, env);
+        }
+    }
+    return rv;
 }
 
 int main (void)
