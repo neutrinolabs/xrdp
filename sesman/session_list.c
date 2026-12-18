@@ -507,7 +507,7 @@ free_session_info_list(struct scp_session_info *sesslist, unsigned int cnt)
 
 /******************************************************************************/
 int
-session_list_get_wait_objs(tbus robjs[], int *robjs_count)
+session_list_get_wait_objs(tbus robjs[], int *robjs_count, int robjs_max)
 {
     int i;
 
@@ -517,6 +517,11 @@ session_list_get_wait_objs(tbus robjs[], int *robjs_count)
         si = (const struct session_item *)list_get_item(g_session_list, i);
         if (SESSION_IN_USE(si))
         {
+            if (*robjs_count >= robjs_max)
+            {
+                LOG(LOG_LEVEL_ERROR, "Too many sessions to wait for");
+                break;
+            }
             robjs[(*robjs_count)++] = si->sesexec_trans->sck;
         }
     }

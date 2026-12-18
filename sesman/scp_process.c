@@ -290,9 +290,12 @@ logout_pre_session(struct pre_session_item *psi)
 {
     if (psi->login_state != E_PS_LOGIN_NOT_LOGGED_IN)
     {
-        (void)eicp_send_logout_request(psi->sesexec_trans);
-        trans_delete(psi->sesexec_trans);
-        psi->sesexec_trans = NULL;
+        if (psi->sesexec_trans != NULL)
+        {
+            (void)eicp_send_logout_request(psi->sesexec_trans);
+            trans_delete(psi->sesexec_trans);
+            psi->sesexec_trans = NULL;
+        }
         psi->uid = (uid_t) -1;
         g_free(psi->username);
         psi->username = NULL;

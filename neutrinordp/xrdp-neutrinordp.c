@@ -531,7 +531,12 @@ lxrdp_event(struct mod *mod, int msg, long param1, long param2,
 
                 case 2:
                     /* end */
-                    if (size != (mod->chan_buf_bytes - mod->chan_buf_valid))
+                    if (mod->chan_buf == NULL)
+                    {
+                        LOG(LOG_LEVEL_ERROR,
+                            "WM_CHANNEL_DATA - unexpected end chunk received");
+                    }
+                    else if (size != (mod->chan_buf_bytes - mod->chan_buf_valid))
                     {
                         LOG(LOG_LEVEL_ERROR,
                             "WM_CHANNEL_DATA - bad end fragment size."
@@ -542,8 +547,11 @@ lxrdp_event(struct mod *mod, int msg, long param1, long param2,
                     {
                         g_memcpy(mod->chan_buf + mod->chan_buf_valid, data, size);
                         mod->chan_buf_valid += size;
+                        /* Send the reassembled buffer, whose size was
+                         * set by the start chunk. total_size here comes
+                         * from the end chunk and may differ */
                         mod->inst->SendChannelData(mod->inst, lchid, (tui8 *)(mod->chan_buf),
-                                                   total_size);
+                                                   mod->chan_buf_bytes);
                     }
                     g_free(mod->chan_buf);
                     mod->chan_buf = NULL;
@@ -597,7 +605,12 @@ lxrdp_event(struct mod *mod, int msg, long param1, long param2,
 
                 default:
                     /* middle */
-                    if (size > (mod->chan_buf_bytes - mod->chan_buf_valid))
+                    if (mod->chan_buf == NULL)
+                    {
+                        LOG(LOG_LEVEL_ERROR,
+                            "WM_CHANNEL_DATA - unexpected middle chunk received");
+                    }
+                    else if (size > (mod->chan_buf_bytes - mod->chan_buf_valid))
                     {
                         LOG(LOG_LEVEL_ERROR,
                             "WM_CHANNEL_DATA - oversized middle fragment");

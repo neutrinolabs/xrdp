@@ -77,8 +77,19 @@ process_sys_login_response(struct pre_session_item *psi)
             {
                 psi->client_trans->trans_data_in = sesman_scp_data_in;
                 psi->client_trans->callback_data = (void *)psi;
+                char *username = NULL;
+
                 psi->login_state = E_PS_LOGIN_SYS;
                 psi->uid = uid;
+                /* sesexec allows login retries, so the user who logged in
+                 * may not be the one named in the first request */
+                if (g_getuser_info_by_uid(uid, &username,
+                                          NULL, NULL, NULL, NULL) == 0 &&
+                        username != NULL)
+                {
+                    g_free(psi->username);
+                    psi->username = username;
+                }
             }
         }
     }

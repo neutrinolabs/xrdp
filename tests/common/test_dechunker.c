@@ -416,6 +416,83 @@ START_TEST(test_vc_dechunker_chunk_overflow)
 END_TEST
 
 /******************************************************************************/
+/**
+ * Checks the limit on the size of a reassembled PDU
+ */
+START_TEST(test_vc_dechunker_max_pdu_size)
+{
+    const char data[] = PAD50 "Some data to dechunk";
+    struct stream *s = make_stream_from_data(data, sizeof(data));
+    enum vc_dechunker_status stat;
+    int max_pdu_size = (int)sizeof(data) * 3;
+
+    struct vc_dechunker *dc = vc_dechunker_init("test", sizeof(data));
+    ck_assert_ptr_ne(dc, NULL);
+
+    // Bad parameters
+    ck_assert_int_ne(vc_dechunker_set_max_pdu_size(NULL, max_pdu_size), 0);
+    ck_assert_int_ne(vc_dechunker_set_max_pdu_size(dc, sizeof(data) - 1), 0);
+
+    // Save the stream pointer so we can reset the stream in between calls
+    s_push_layer(s, iso_hdr, 0);
+
+    // The default limit applies to new dechunkers
+    stat = vc_dechunker_process_chunk(
+               dc, s,
+               XR_CHANNEL_FLAG_FIRST,
+               DECHUNKER_DEFAULT_MAX_PDU_SIZE + 1);
+    ck_assert_int_eq(stat, E_VC_ERROR);
+
+    s_pop_layer(s, iso_hdr);
+    stat = vc_dechunker_process_chunk(
+               dc, s,
+               XR_CHANNEL_FLAG_FIRST,
+               0x7fffffff);
+    ck_assert_int_eq(stat, E_VC_ERROR);
+
+    ck_assert_int_eq(vc_dechunker_set_max_pdu_size(dc, max_pdu_size), 0);
+
+    // A PDU one octet over the limit is rejected...
+    s_pop_layer(s, iso_hdr);
+    stat = vc_dechunker_process_chunk(
+               dc, s,
+               XR_CHANNEL_FLAG_FIRST,
+               max_pdu_size + 1);
+    ck_assert_int_eq(stat, E_VC_ERROR);
+
+    // ... and the rest of it is skipped
+    s_pop_layer(s, iso_hdr);
+    stat = vc_dechunker_process_chunk(dc, s, 0, max_pdu_size + 1);
+    ck_assert_int_eq(stat, E_VC_IN_PROGRESS);
+
+    // A PDU at the limit is accepted
+    s_pop_layer(s, iso_hdr);
+    stat = vc_dechunker_process_chunk(
+               dc, s,
+               XR_CHANNEL_FLAG_FIRST,
+               max_pdu_size);
+    ck_assert_int_eq(stat, E_VC_IN_PROGRESS);
+    s_pop_layer(s, iso_hdr);
+    stat = vc_dechunker_process_chunk(dc, s, 0, max_pdu_size);
+    ck_assert_int_eq(stat, E_VC_IN_PROGRESS);
+    s_pop_layer(s, iso_hdr);
+    stat = vc_dechunker_process_chunk(
+               dc, s,
+               XR_CHANNEL_FLAG_LAST,
+               max_pdu_size);
+    ck_assert_int_eq(stat, E_VC_READY);
+
+    struct stream *pdu = vc_dechunker_get_stream(dc);
+    ck_assert_ptr_ne(pdu, NULL);
+    ck_assert_int_eq(s_rem(pdu), max_pdu_size);
+    free_stream(pdu);
+
+    vc_dechunker_free(dc);
+    free_stream(s);
+}
+END_TEST
+
+/******************************************************************************/
 // Returns a stream with some random data, then a chunk of
 // up to CHANNEL_CHUNK_LENGTH bytes from Frankenstein chapter 1
 // The stream pointer will be positioned at the start of the text.
@@ -785,6 +862,71 @@ START_TEST(test_dyn_dechunker_chunk_overflow)
 END_TEST
 
 /******************************************************************************/
+/**
+ * Checks the limit on the size of a reassembled PDU
+ */
+START_TEST(test_dyn_dechunker_max_pdu_size)
+{
+    const char data[1600] = {0};
+    const int max_pdu_size = 3 * 1600;
+
+    enum dyn_dechunker_status stat;
+    struct dyn_dechunker *dc;
+    struct stream *s;
+
+    dc = dyn_dechunker_init("test");
+    ck_assert_ptr_ne(dc, NULL);
+    s = make_stream_from_data(data, sizeof(data));
+    ck_assert_ptr_ne(s, NULL);
+
+    // Bad parameters
+    ck_assert_int_ne(dyn_dechunker_set_max_pdu_size(NULL, max_pdu_size), 0);
+    ck_assert_int_ne(dyn_dechunker_set_max_pdu_size(dc, -1), 0);
+
+    // Save the stream pointer so we can reset the stream in between calls
+    s_push_layer(s, iso_hdr, 0);
+
+    // The default limit applies to new dechunkers
+    stat = dyn_dechunker_process_first_chunk(
+               dc, s, DECHUNKER_DEFAULT_MAX_PDU_SIZE + 1);
+    ck_assert_int_eq(stat, E_DYN_ERROR);
+    ck_assert_int_eq(dyn_dechunker_pending(dc), 0);
+
+    s_pop_layer(s, iso_hdr);
+    stat = dyn_dechunker_process_first_chunk(dc, s, 0x7fffffff);
+    ck_assert_int_eq(stat, E_DYN_ERROR);
+    ck_assert_int_eq(dyn_dechunker_pending(dc), 0);
+
+    ck_assert_int_eq(dyn_dechunker_set_max_pdu_size(dc, max_pdu_size), 0);
+
+    // A PDU one octet over the limit is rejected...
+    s_pop_layer(s, iso_hdr);
+    stat = dyn_dechunker_process_first_chunk(dc, s, max_pdu_size + 1);
+    ck_assert_int_eq(stat, E_DYN_ERROR);
+    ck_assert_int_eq(dyn_dechunker_pending(dc), 0);
+
+    // ... and a PDU at the limit is accepted
+    s_pop_layer(s, iso_hdr);
+    stat = dyn_dechunker_process_first_chunk(dc, s, max_pdu_size);
+    ck_assert_int_eq(stat, E_DYN_IN_PROGRESS);
+    s_pop_layer(s, iso_hdr);
+    stat = dyn_dechunker_process_data_chunk(dc, s);
+    ck_assert_int_eq(stat, E_DYN_IN_PROGRESS);
+    s_pop_layer(s, iso_hdr);
+    stat = dyn_dechunker_process_data_chunk(dc, s);
+    ck_assert_int_eq(stat, E_DYN_READY);
+
+    struct stream *pdu = dyn_dechunker_get_stream(dc);
+    ck_assert_ptr_ne(pdu, NULL);
+    ck_assert_int_eq(s_rem(pdu), max_pdu_size);
+    free_stream(pdu);
+
+    dyn_dechunker_free(dc);
+    free_stream(s);
+}
+END_TEST
+
+/******************************************************************************/
 // Returns a stream with some random data, then a chunk of
 // up to FRANKENSTEIN_DYN_CHUNK_COUNT bytes from Frankenstein chapter 1
 // The stream pointer will be positioned at the start of the text.
@@ -972,6 +1114,7 @@ make_suite_test_dechunker(void)
     tcase_add_test(rc_dechunker, test_vc_dechunker_last);
     tcase_add_test(rc_dechunker, test_vc_dechunker_first_first);
     tcase_add_test(rc_dechunker, test_vc_dechunker_chunk_overflow);
+    tcase_add_test(rc_dechunker, test_vc_dechunker_max_pdu_size);
     tcase_add_test(rc_dechunker, test_vc_dechunker_big_test);
     tcase_add_test(rc_dechunker, test_vc_dechunker_big_test_oversize_fail);
     tcase_add_test(rc_dechunker, test_vc_dechunker_big_test_undersize_fail);
@@ -983,6 +1126,7 @@ make_suite_test_dechunker(void)
     tcase_add_test(rc_dechunker, test_dyn_dechunker_first_first);
     tcase_add_test(rc_dechunker, test_dyn_dechunker_first_inline);
     tcase_add_test(rc_dechunker, test_dyn_dechunker_chunk_overflow);
+    tcase_add_test(rc_dechunker, test_dyn_dechunker_max_pdu_size);
     tcase_add_test(rc_dechunker, test_dyn_dechunker_big_test);
     tcase_add_test(rc_dechunker, test_dyn_dechunker_big_test_oversize_fail);
 

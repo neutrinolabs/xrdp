@@ -358,7 +358,9 @@ xrdp_encoder_create(struct xrdp_mm *mm)
     else
     {
         self->frames_in_flight = client_info->max_unacknowledged_frame_count;
-        self->max_compressed_bytes = client_info->max_fastpath_frag_bytes & ~15;
+        /* libxrdp_fastpath_send_surface() allows at least 32 KB */
+        self->max_compressed_bytes =
+            MAX(client_info->max_fastpath_frag_bytes, 32 * 1024) & ~15;
     }
     /* make sure frames_in_flight is at least 1 */
     self->frames_in_flight = MAX(self->frames_in_flight, 1);
@@ -634,7 +636,7 @@ process_enc_rfx(struct xrdp_encoder *self, XRDP_ENC_DATA *enc)
                                                    enc->u.sc.width, enc->u.sc.height,
                                                    ((enc->u.sc.width + 63) & ~63) * 4,
                                                    rfxrects, enc->u.sc.num_drects,
-                                                   tiles, enc->u.sc.num_crects,
+                                                   tiles, tiles_left,
                                                    self->quants, self->num_quants,
                                                    encode_flags);
             }
@@ -666,8 +668,9 @@ process_enc_rfx(struct xrdp_encoder *self, XRDP_ENC_DATA *enc)
         {
             all_tiles_written += tiles_written;
         }
+        /* stop if a pass makes no progress, or it would repeat forever */
         finished =
-            (all_tiles_written == enc->u.sc.num_crects) || (tiles_written < 0);
+            (all_tiles_written == enc->u.sc.num_crects) || (tiles_written <= 0);
         enc_done->last = finished;
 
         /* done with msg */
@@ -918,6 +921,35 @@ gfx_wiretosurface1(struct xrdp_encoder *self,
     in_uint16_le(in_s, height);
     twidth = width;
     theight = height;
+    if (width <= 0 || height <= 0)
+    {
+        g_free(s->data);
+        g_free(c_rects);
+        g_free(d_rects);
+        g_free(crects);
+        return NULL;
+    }
+    /* The encoders copy each crop rect from the source frame into a
+     * frame of the same size, so each one must fit inside it */
+    for (index = 0; index < num_rects_c; index++)
+    {
+        int x = crects[index * 4 + 0];
+        int y = crects[index * 4 + 1];
+        int cx = crects[index * 4 + 2];
+        int cy = crects[index * 4 + 3];
+        if (x < 0 || y < 0 || cx < 0 || cy < 0 ||
+                x + cx > width || y + cy > height)
+        {
+            LOG(LOG_LEVEL_ERROR, "gfx_wiretosurface1: crop rect "
+                "(%d,%d,%d,%d) is outside the %dx%d frame",
+                x, y, cx, cy, width, height);
+            g_free(s->data);
+            g_free(c_rects);
+            g_free(d_rects);
+            g_free(crects);
+            return NULL;
+        }
+    }
     dst_rect.x1 = 0;
     dst_rect.y1 = 0;
     dst_rect.x2 = width;
@@ -942,12 +974,20 @@ gfx_wiretosurface1(struct xrdp_encoder *self,
     if (ENC_IS_BIT_SET(flags, 0))
     {
         /* already compressed */
+        if (enc_gfx_cmd->data_bytes < 0 ||
+                !s_check_rem_out(s, enc_gfx_cmd->data_bytes))
+        {
+            g_free(s->data);
+            g_free(crects);
+            return NULL;
+        }
         out_uint8a(s, enc_gfx_cmd->data, enc_gfx_cmd->data_bytes);
     }
     else
     {
         /* assume NV12 format */
-        if (twidth * theight * 3 / 2 > enc_gfx_cmd->data_bytes)
+        if (twidth * theight + twidth * ((theight + 1) / 2) >
+                enc_gfx_cmd->data_bytes)
         {
             g_free(s->data);
             g_free(crects);
@@ -1108,6 +1148,30 @@ gfx_wiretosurface2(struct xrdp_encoder *self,
     LOG_DEVEL(LOG_LEVEL_INFO, "gfx_wiretosurface2: left %d top "
               "%d width %d height %d mon_index %d",
               left, top, width, height, mon_index);
+    if (enc->u.gfx.data == NULL || width <= 0 || height <= 0)
+    {
+        g_free(tiles);
+        g_free(rfxrects);
+        return NULL;
+    }
+    /* The RFX encoder reads the Y, U and V planes of each 64x64 tile
+     * from (y * stride + x * 256) in the source data */
+    for (index = 0; index < num_rects_c; index++)
+    {
+        long stride = ((width + 63) & ~63) * 4;
+        long offset = (long)tiles[index].y * stride +
+                      (long)tiles[index].x * 256;
+        if (tiles[index].x < 0 || tiles[index].y < 0 ||
+                offset + 3 * 64 * 64 > enc->u.gfx.data_bytes)
+        {
+            LOG(LOG_LEVEL_ERROR, "gfx_wiretosurface2: tile at (%d,%d) "
+                "is outside the frame data", tiles[index].x,
+                tiles[index].y);
+            g_free(tiles);
+            g_free(rfxrects);
+            return NULL;
+        }
+    }
     if (self->codec_handle_prfx_gfx[mon_index] == NULL)
     {
         self->codec_handle_prfx_gfx[mon_index] = rfxcodec_encode_create(
@@ -1412,7 +1476,8 @@ process_enc_egfx(struct xrdp_encoder *self, XRDP_ENC_DATA *enc)
         in_uint16_le(&in_s, cmd_id);
         in_uint8s(&in_s, 2); /* flags */
         in_uint32_le(&in_s, cmd_bytes);
-        if ((cmd_bytes < 8) || (cmd_bytes > 32 * 1024))
+        if ((cmd_bytes < 8) || (cmd_bytes > 32 * 1024) ||
+                (cmd_bytes - 8 > s_rem(&in_s)))
         {
             return 1;
         }

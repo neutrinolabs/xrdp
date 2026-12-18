@@ -333,17 +333,19 @@ xrdp_cache_add_bitmap(struct xrdp_cache *self, struct xrdp_bitmap *bitmap,
     bmp_size = (bitmap->width + e) * bitmap->height * Bpp;
     self->bitmap_stamp++;
 
-    if (bmp_size <= self->cache1_size)
+    /* Use the smallest cache the bitmap fits in, skipping any the
+     * client has given no entries */
+    if (bmp_size <= self->cache1_size && self->cache1_entries > 0)
     {
         cache_id = 0;
         cache_entries = self->cache1_entries;
     }
-    else if (bmp_size <= self->cache2_size)
+    else if (bmp_size <= self->cache2_size && self->cache2_entries > 0)
     {
         cache_id = 1;
         cache_entries = self->cache2_entries;
     }
-    else if (bmp_size <= self->cache3_size)
+    else if (bmp_size <= self->cache3_size && self->cache3_entries > 0)
     {
         cache_id = 2;
         cache_entries = self->cache3_entries;
@@ -351,7 +353,7 @@ xrdp_cache_add_bitmap(struct xrdp_cache *self, struct xrdp_bitmap *bitmap,
     else
     {
         LOG(LOG_LEVEL_ERROR, "error in xrdp_cache_add_bitmap, "
-            "too big(%d) bpp %d", bmp_size, bitmap->bpp);
+            "no cache for size %d bpp %d", bmp_size, bitmap->bpp);
         return 0;
     }
 
