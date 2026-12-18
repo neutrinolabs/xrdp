@@ -512,10 +512,17 @@ tconfig_load_gfx_bulk(toml_table_t *tfile, struct xrdp_tconfig_gfx *config)
 
     config->bulk.enabled = 0;
     config->bulk.skip_codec_mask = XTC_BULK_SKIP_CODEC_DEFAULT;
+    config->bulk.bucket_depth = 0;
     if ((bulk = toml_table_in(tfile, "bulk")) != NULL)
     {
         datum = toml_bool_in(bulk, "enabled");
         config->bulk.enabled = datum.ok ? datum.u.b : 0;
+
+        datum = toml_int_in(bulk, "bucket_depth");
+        if (datum.ok && datum.u.i >= 1 && datum.u.i <= 31)
+        {
+            config->bulk.bucket_depth = (int)datum.u.i;
+        }
 
         if ((skip_codec = toml_array_in(bulk, "skip_codec")) != NULL)
         {
@@ -547,9 +554,11 @@ tconfig_load_gfx_bulk(toml_table_t *tfile, struct xrdp_tconfig_gfx *config)
             }
         }
     }
-    TCLOG(LOG_LEVEL_DEBUG, "[bulk] enabled = %s, skip_codec_mask = 0x%x",
+    TCLOG(LOG_LEVEL_DEBUG, "[bulk] enabled = %s, skip_codec_mask = 0x%x, "
+          "bucket_depth = %d",
           config->bulk.enabled ? "true" : "false",
-          config->bulk.skip_codec_mask);
+          config->bulk.skip_codec_mask,
+          config->bulk.bucket_depth);
     return 0;
 }
 

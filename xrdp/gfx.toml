@@ -10,6 +10,10 @@ h264_encoder = "x264"
 [bulk]
 enabled = true
 skip_codec = [ "CAVIDEO", "CAPROGRESSIVE", "AVC420", "CAPROGRESSIVE_V2", "AVC444", "AVC444V2" ]
+# bucket_depth controls the number of hash collision candidates checked per
+# lookup. Higher values find better matches (better compression) at the cost
+# of more CPU. Valid range: 1-31, default: 4.
+#bucket_depth = 4
 
 #
 # Configurations for x264

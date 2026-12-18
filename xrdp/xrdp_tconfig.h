@@ -83,6 +83,7 @@ struct xrdp_tconfig_gfx_bulk
 {
     bool_t enabled;
     unsigned int skip_codec_mask;
+    int bucket_depth;
 };
 
 struct xrdp_tconfig_gfx

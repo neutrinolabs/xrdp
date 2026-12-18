@@ -1437,7 +1437,10 @@ xrdp_egfx_create(struct xrdp_mm *mm, struct xrdp_egfx **egfx)
     self->bulk->skip_codec_mask = config->bulk.skip_codec_mask;
     if (config->bulk.enabled)
     {
-        error = rdp8_compress_create_ex(BULK_PACKET_COMPR_TYPE_RDP8,
+        int bulk_flags;
+        bulk_flags = BULK_PACKET_COMPR_TYPE_RDP8
+            | (config->bulk.bucket_depth << BULK_BUCKET_DEPTH_SHIFT);
+        error = rdp8_compress_create_ex(bulk_flags,
                                         &(self->bulk->handle));
         if (error == RDP8_ERROR_NONE)
         {
