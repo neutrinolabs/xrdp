@@ -111,6 +111,10 @@
 /* Largest pointer xrdp can send to the client */
 #define MAX_POINTER_SIZE 96
 
+/* Largest pointer for clients without new pointer support. These
+ * clients can only be sent 24 bpp pointers */
+#define MAX_LEGACY_POINTER_SIZE 32
+
 /* Mouse wheel step sent to the remote server */
 #define WHEEL_STEP 0x0078
 
@@ -129,7 +133,8 @@ struct xfr_pointer
     int height;
     int hotx;
     int hoty;
-    char *data; /* 32 bpp, bottom-up */
+    int bpp; /* 32, or 24 for clients without new pointer support */
+    char *data; /* bpp bits per pixel, bottom-up */
     char *mask; /* 1 bpp AND mask, bottom-up */
 };
 
@@ -304,15 +309,29 @@ xfr_desktop_resize(rdpContext *context)
 static BOOL
 xfr_pointer_new(rdpContext *context, rdpPointer *pointer)
 {
+    struct mod *mod = mod_from_context(context);
     struct xfr_pointer *p = (struct xfr_pointer *)pointer;
     UINT32 width = pointer->width;
     UINT32 height = pointer->height;
+    UINT32 max_size;
     BYTE *image;
     int src_stride;
     int dst_stride;
     int mask_stride;
     int x;
     int y;
+
+    /* Clients without new pointer support only accept 24 bpp pointers */
+    if ((mod->client_info.pointer_flags & 1) != 0)
+    {
+        p->bpp = 32;
+        max_size = MAX_POINTER_SIZE;
+    }
+    else
+    {
+        p->bpp = 24;
+        max_size = MAX_LEGACY_POINTER_SIZE;
+    }
 
     p->data = NULL;
     p->mask = NULL;
@@ -327,11 +346,11 @@ xfr_pointer_new(rdpContext *context, rdpPointer *pointer)
         p->height = 0;
         return TRUE;
     }
-    if (width > MAX_POINTER_SIZE || height > MAX_POINTER_SIZE)
+    if (width > max_size || height > max_size)
     {
         LOG(LOG_LEVEL_WARNING, "freerdp: pointer %ux%u is larger than "
-            "%dx%d and will be cropped", width, height,
-            MAX_POINTER_SIZE, MAX_POINTER_SIZE);
+            "%ux%u and will be cropped", width, height,
+            max_size, max_size);
     }
 
     /* Decode the pointer at its full size into a top-down image with
@@ -353,13 +372,13 @@ xfr_pointer_new(rdpContext *context, rdpPointer *pointer)
         return FALSE;
     }
 
-    if (width > MAX_POINTER_SIZE)
+    if (width > max_size)
     {
-        width = MAX_POINTER_SIZE;
+        width = max_size;
     }
-    if (height > MAX_POINTER_SIZE)
+    if (height > max_size)
     {
-        height = MAX_POINTER_SIZE;
+        height = max_size;
     }
 
     /* The AND mask lines must be a whole number of 16-bit words, so pad
@@ -376,7 +395,7 @@ xfr_pointer_new(rdpContext *context, rdpPointer *pointer)
     {
         p->hoty = p->height - 1;
     }
-    dst_stride = p->width * 4;
+    dst_stride = p->width * (p->bpp / 8);
     mask_stride = p->width / 8;
     p->data = (char *)g_malloc((size_t)dst_stride * p->height, 1);
     p->mask = (char *)g_malloc((size_t)mask_stride * p->height, 0);
@@ -399,13 +418,22 @@ xfr_pointer_new(rdpContext *context, rdpPointer *pointer)
         char *dst = p->data + (size_t)(p->height - 1 - y) * dst_stride;
         char *mask = p->mask + (size_t)(p->height - 1 - y) * mask_stride;
 
-        g_memcpy(dst, src, width * 4);
+        if (p->bpp == 32)
+        {
+            g_memcpy(dst, src, width * 4);
+        }
         for (x = 0; x < (int)width; x++)
         {
             if (src[x * 4 + 3] != 0)
             {
                 /* Opaque (or partly opaque) pixel */
                 mask[x / 8] &= ~(0x80 >> (x % 8));
+                if (p->bpp == 24)
+                {
+                    /* Drop the alpha channel. Transparent pixels are
+                     * left as zero */
+                    g_memcpy(dst + x * 3, src + x * 4, 3);
+                }
             }
         }
     }
@@ -439,7 +467,7 @@ xfr_pointer_set(rdpContext *context, POINTER_SET_CONST rdpPointer *pointer)
         return TRUE;
     }
     mod->server_set_pointer_large(mod, p->hotx, p->hoty, p->data, p->mask,
-                                  32, p->width, p->height);
+                                  p->bpp, p->width, p->height);
     return TRUE;
 }
 
