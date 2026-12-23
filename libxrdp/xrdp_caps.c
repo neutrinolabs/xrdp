@@ -1101,6 +1101,14 @@ xrdp_caps_process_confirm_active(struct xrdp_rdp *self, struct stream *s)
     }
 
     LOG_DEVEL(LOG_LEVEL_TRACE, "Completed processing received [MS-RDPBCGR] TS_CONFIRM_ACTIVE_PDU");
+
+    if (xrdp_rdp_send_sync_and_cooperate(self) != 0)
+    {
+        LOG(LOG_LEVEL_ERROR, "xrdp_caps_process_confirm_active: "
+            "xrdp_rdp_send_sync_and_cooperate failed");
+        return 1;
+    }
+
     return 0;
 }
 
