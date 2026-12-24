@@ -938,7 +938,7 @@ gfx_wiretosurface1(struct xrdp_encoder *self,
         int cx = crects[index * 4 + 2];
         int cy = crects[index * 4 + 3];
         if (x < 0 || y < 0 || cx < 0 || cy < 0 ||
-                x + cx > width || y + cy > height)
+                cx > (width - x) || cy > (height - y))
         {
             LOG(LOG_LEVEL_ERROR, "gfx_wiretosurface1: crop rect "
                 "(%d,%d,%d,%d) is outside the %dx%d frame",
@@ -986,7 +986,8 @@ gfx_wiretosurface1(struct xrdp_encoder *self,
     else
     {
         /* assume NV12 format */
-        if (twidth * theight + twidth * ((theight + 1) / 2) >
+        if (twidth * (int)theight +
+                twidth * (((int)theight + 1) / 2) >
                 enc_gfx_cmd->data_bytes)
         {
             g_free(s->data);
