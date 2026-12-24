@@ -35,6 +35,12 @@ clipboard_process_file_response(struct stream *s, int clip_msg_status);
  * directory. The filenames names are added to the 'file_list' for the user.
  * Files are prefixed with '<fprefix><clipboard_dir>/' and separated by '\n'.
  *
+ * If fprefix is not empty, the list is a list of URIs, and the path
+ * following the prefix is percent-encoded (RFC3986).
+ *
+ * Files with names which can't be used in the clipboard directory
+ * (e.g. containing path separators or control characters) are skipped.
+ *
  * If the list is not big enough, whole filenames are omitted, and a warning
  * message is logged. This is not an error.
  *

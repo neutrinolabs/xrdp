@@ -32,8 +32,12 @@
 
 
 
+/* Slow-path orders are written into a 32 KB stream (see xrdp_iso_init()),
+ * so the client's MaxRequestSize only applies when fastpath output is on */
 #define MAX_ORDERS_SIZE(_client_info) \
-    (MAX((_client_info)->max_fastpath_frag_bytes, 16 * 1024) - 256);
+    ((((_client_info)->use_fast_path & 1) ? \
+      MAX((_client_info)->max_fastpath_frag_bytes, 16 * 1024) : \
+      16 * 1024) - 256);
 
 /*****************************************************************************/
 struct xrdp_orders *

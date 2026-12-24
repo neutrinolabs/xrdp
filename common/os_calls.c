@@ -1475,9 +1475,9 @@ g_sck_recv_fd_set(int sck, void *ptr, unsigned int len,
                 // control_un.control      data
                 unsigned int max_data_len =
                     sizeof(control_un.control) - (data - control_un.control);
-                if (len > max_data_len)
+                if (data_len > max_data_len)
                 {
-                    len = max_data_len;
+                    data_len = max_data_len;
                 }
 
                 // Process all the file descriptors in the structure

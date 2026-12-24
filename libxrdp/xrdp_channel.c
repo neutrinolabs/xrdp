@@ -312,6 +312,12 @@ drdynvc_process_capability_response(struct xrdp_channel *self,
             cap_version);
         return 1;
     }
+    if (self->drdynvc_state != 0)
+    {
+        LOG(LOG_LEVEL_WARNING,
+            "Ignoring repeated [MS-RDPEDYC] DYNVC_CAPS_RSP");
+        return 0;
+    }
     self->drdynvc_state = 1;
     session = self->sec_layer->rdp_layer->session;
     rv = session->callback(session->id, 0x5558, 0, 0, 0, 0);
