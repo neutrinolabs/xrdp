@@ -1,3 +1,51 @@
+# Release notes for xrdp v0.10.8 (2026/12/25)
+
+## General announcements
+
+Please consider sponsoring or making a donation to the project if you like xrdp. We accept financial contributions via [Open Collective](https://opencollective.com/xrdp-project). Direct donations to each developer via GitHub Sponsors are also welcomed.
+
+## Security fixes
+
+- [CVE-2026-81171](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-m4qv-wr9r-xpjr) (the fix in 0.10.7 was incomplete)
+- [GHSA-qgp8-hg49-694j](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-qgp8-hg49-694j)
+- [GHSA-325h-3m9m-h3xw](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-325h-3m9m-h3xw)
+- [GHSA-v365-qpjj-hrvq](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-v365-qpjj-hrvq)
+- [GHSA-3rrp-fg6q-5v63](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-3rrp-fg6q-5v63)
+- [GHSA-j2gc-fx52-x3xm](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-j2gc-fx52-x3xm)
+- [GHSA-w369-4q85-793r](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-w369-4q85-793r)
+- [GHSA-949j-3xv3-cm65](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-949j-3xv3-cm65)
+- [GHSA-46hm-8p7r-ghrm](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-46hm-8p7r-ghrm)
+- [GHSA-87xq-x5c7-v2qh](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-87xq-x5c7-v2qh)
+- [GHSA-4mhr-p8p6-mh9h](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-4mhr-p8p6-mh9h)
+- [GHSA-q78h-v6gv-p36p](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-q78h-v6gv-p36p) (the fix in 0.10.7 was incomplete)
+
+## New features
+None
+
+## Bug fixes
+- Switch FreeBSD's snakeoil certificate to P-384 (#3989⁠)
+- A rounding error with log timestamps has been fixed (#4007)
+- A way to build Arch packages on system with low nonpaged quotas has been provided (#4013)
+- No attempt is now made to start an X11 session when one is not available (#4017)
+
+## Internal changes
+- Skip an out-of-spec strlcpy() call when validating a chansrv path (#3990)
+- Address some Coverity warnings (#3993)
+
+## Changes for users
+None
+
+## Changes for packagers or developers
+* (from v0.10.3) The `--enable-utmp` needs to be added to enable UTMP support.
+* (from v0.10.3) The config file subdirectory (`xrdp` part of `/etc/xrdp`) can now be configured (#3369)
+* (from v0.10.3) Packagers using TigerVNC to provide the Xvnc backend may wish to configure the 'Xvnc over UDS' session type as a default by using a `code=1` line in xrdp.ini. Instructions are provided in the released xrdp.ini file.
+* (from v0.10.6) The unfinished PIV smartcard support is now disabled by default, but can be re-enabled by adding `--enable-smartcard` to the configure command. Because of possible security issues with this code, this should only be done by developers working in non-production environments (#3759)
+* (from v0.10.7) The Ulalaca module, which was suffering from a lack of development, has been removed for now (#3789)
+* (from v0.10.7) The FreeBSD TLS certificate is now generated on first startup, to prevent issues with creating VM images with xrdp (#3874)
+* (from v0.10.7) **Breaking change**. The xrdp daemon can no longer run as root. During package installation, create the non-privileged user and group (e.g. xrdp:xrdp) to run the xrdp daemon under, or make other arrangements to achieve this (#3957)
+
+-----------------------
+
 # Release notes for xrdp v0.10.7 (2026/12/04)
 
 ## General announcements
@@ -60,6 +108,7 @@ To improve security, this release removes unused and potentially vulnerable code
 - [GHSA-4f65-7399-xj6j](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-4f65-7399-xj6j)
 - [GHSA-6w94-9fjm-2x39](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-6w94-9fjm-2x39)
 - [GHSA-8cr2-vv4g-h23f](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-8cr2-vv4g-h23f)
+- [GHSA-q78h-v6gv-p36p](https://github.com/neutrinolabs/xrdp/security/advisories/GHSA-q78h-v6gv-p36p)
 
 ## New features
 - GFX resizing has been simplified and made standards compliant (#3834 #3950)
