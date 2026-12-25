@@ -100,6 +100,7 @@ xrdp_listen_delete(struct xrdp_listen *self)
         g_process_sem = 0;
     }
 
+    xrdp_mt_listen_delete(self->mt);
     g_delete_wait_obj(self->pro_done_event);
     list_delete(self->process_list);
     list_delete(self->fork_list);
@@ -584,6 +585,31 @@ xrdp_listen_pp(struct xrdp_listen *self, int *index,
 }
 
 /*****************************************************************************/
+/* Listens for UDP side channels ([MS-RDPBCGR] multitransport) next to a
+ * TCP listener. Failing to do so is not fatal: clients just stay on TCP */
+static void
+xrdp_listen_add_udp(struct xrdp_listen *self, int mode,
+                    const char *address, const char *port)
+{
+    if (!self->startup_params->fork)
+    {
+        LOG(LOG_LEVEL_WARNING, "enable_multitransport needs fork=true. "
+            "Not listening on UDP");
+        return;
+    }
+    if (self->mt == NULL && (self->mt = xrdp_mt_listen_create()) == NULL)
+    {
+        LOG(LOG_LEVEL_ERROR, "Out of memory creating the UDP listener");
+        return;
+    }
+    if (xrdp_mt_listen_add(self->mt, mode, address, port) != 0)
+    {
+        LOG(LOG_LEVEL_WARNING, "Can't listen on UDP port %s on %s. Clients "
+            "will use TCP only", port, address);
+    }
+}
+
+/*****************************************************************************/
 /* returns 0 if xrdp is listening correctly
    returns 1 if xrdp is not listening correctly */
 int
@@ -693,6 +719,13 @@ xrdp_listen_init(struct xrdp_listen *self)
                 }
             }
         }
+        if (startup_params->enable_multitransport &&
+                (mode == TRANS_MODE_TCP ||
+                 mode == TRANS_MODE_TCP4 ||
+                 mode == TRANS_MODE_TCP6))
+        {
+            xrdp_listen_add_udp(self, mode, address, port);
+        }
         ltrans->trans_conn_in = xrdp_listen_conn_in;
         ltrans->callback_data = self;
         ltrans->is_term = g_is_term;
@@ -707,9 +740,12 @@ xrdp_listen_fork(struct xrdp_listen *self, struct trans *server_trans)
 {
     int pid;
     int index;
+    int mt_ctrl_sck;
     struct xrdp_process *process;
     struct trans *ltrans;
+    struct xrdp_mt_fork_info mt_info;
 
+    xrdp_mt_listen_prefork(self->mt, &mt_info);
     pid = g_fork();
 
     if (pid == 0)
@@ -730,6 +766,9 @@ xrdp_listen_fork(struct xrdp_listen *self, struct trans *server_trans)
         }
         list_delete(self->trans_list);
         self->trans_list = NULL;
+        /* Keep only our own end of the UDP side channel socketpair */
+        mt_ctrl_sck = xrdp_mt_listen_postfork_child(self->mt, &mt_info);
+        self->mt = NULL;
         // Reserve resources while we have privilege to do so
         libxrdp_priv_preinit(1);
 
@@ -739,6 +778,9 @@ xrdp_listen_fork(struct xrdp_listen *self, struct trans *server_trans)
             /* new connect instance */
             process = xrdp_process_create(self, 0);
             process->server_trans = server_trans;
+            process->mt_ctrl_sck = mt_ctrl_sck;
+            g_memcpy(process->mt_cookie, mt_info.cookie,
+                     sizeof(process->mt_cookie));
             g_process = process;
             xrdp_process_run(0);
             tc_sem_dec(g_process_sem);
@@ -750,6 +792,7 @@ xrdp_listen_fork(struct xrdp_listen *self, struct trans *server_trans)
     }
 
     /* parent */
+    xrdp_mt_listen_postfork_parent(self->mt, &mt_info, pid, server_trans->sck);
     trans_delete(server_trans);
     return 0;
 }
@@ -799,13 +842,14 @@ xrdp_listen_conn_in(struct trans *self, struct trans *new_self)
  * on a signal. This should be investigated.
  */
 static void
-process_pending_sigchld_events(void)
+process_pending_sigchld_events(struct xrdp_listen *self)
 {
     struct proc_exit_status e;
     int pid;
 
     while ((pid = g_waitchild(&e)) > 0)
     {
+        xrdp_mt_listen_child_exited(self->mt, pid);
         if (e.reason == E_PXR_SIGNAL)
         {
             char sigstr[MAXSTRSIGLEN];
@@ -863,6 +907,12 @@ xrdp_listen_main_loop(struct xrdp_listen *self)
         {
             break;
         }
+        if (xrdp_mt_listen_get_wait_objs(self->mt, robjs, &robjs_count,
+                                         (int)(sizeof(robjs) /
+                                               sizeof(robjs[0]))) != 0)
+        {
+            LOG(LOG_LEVEL_WARNING, "Too many UDP listeners to wait on");
+        }
 
         /* wait - timeout -1 means wait indefinitely*/
         if (g_obj_wait(robjs, robjs_count, 0, 0, timeout) != 0)
@@ -882,7 +932,7 @@ xrdp_listen_main_loop(struct xrdp_listen *self)
         if (g_is_wait_obj_set(sigchld_obj)) /* SIGCHLD caught */
         {
             g_set_sigchld(0);
-            process_pending_sigchld_events();
+            process_pending_sigchld_events(self);
         }
 
         /* some function must be processed by this thread */
@@ -898,6 +948,9 @@ xrdp_listen_main_loop(struct xrdp_listen *self)
             /* a process has died remove it from lists*/
             xrdp_listen_delete_done_pro(self);
         }
+
+        /* Route [MS-RDPEUDP] SYNs to the child processes */
+        xrdp_mt_listen_check_wait_objs(self->mt);
 
         /* Run the callback when accept() returns a new socket*/
         for (index = 0; index < self->trans_list->count; index++)

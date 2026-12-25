@@ -225,6 +225,47 @@ xrdp_listen_delete(struct xrdp_listen *self);
 int
 xrdp_listen_main_loop(struct xrdp_listen *self);
 
+/* xrdp_mt_listen.c */
+struct xrdp_mt_listen *
+xrdp_mt_listen_create(void);
+void
+xrdp_mt_listen_delete(struct xrdp_mt_listen *self);
+/* Listens on UDP alongside a TCP listener. returns error */
+int
+xrdp_mt_listen_add(struct xrdp_mt_listen *self, int mode,
+                   const char *address, const char *port);
+/* Number of UDP sockets listening */
+int
+xrdp_mt_listen_count(const struct xrdp_mt_listen *self);
+/* Call before forking a child. returns error */
+int
+xrdp_mt_listen_prefork(struct xrdp_mt_listen *self,
+                       struct xrdp_mt_fork_info *info);
+/* Call in the parent after forking */
+void
+xrdp_mt_listen_postfork_parent(struct xrdp_mt_listen *self,
+                               struct xrdp_mt_fork_info *info,
+                               int pid, int client_sck);
+/* Call in the child after forking. Deletes self. Returns the child's
+ * control socket, or -1 */
+int
+xrdp_mt_listen_postfork_child(struct xrdp_mt_listen *self,
+                              struct xrdp_mt_fork_info *info);
+void
+xrdp_mt_listen_child_exited(struct xrdp_mt_listen *self, int pid);
+/* returns error if objs is full */
+int
+xrdp_mt_listen_get_wait_objs(struct xrdp_mt_listen *self,
+                             intptr_t *objs, int *count, int max_count);
+void
+xrdp_mt_listen_check_wait_objs(struct xrdp_mt_listen *self);
+/* In a child: receives a UDP socket and the client's first datagram.
+ * Returns the datagram length, 0 if the listener has closed its end of
+ * the socketpair, or -1 if nothing usable arrived */
+int
+xrdp_mt_listen_child_recv(int ctrl_sck, char *data, int data_size,
+                          int *udp_sck);
+
 
 /* xrdp_region.c */
 struct xrdp_region *

@@ -138,6 +138,10 @@ xrdp_rdp_read_config(const char *xrdp_ini, struct xrdp_client_info *client_info)
         {
             client_info->pointer_flags = g_text2bool(value) == 0 ? 2 : 0;
         }
+        else if (g_strcasecmp(item, "enable_multitransport") == 0)
+        {
+            client_info->enable_multitransport = g_text2bool(value);
+        }
         else if (g_strcasecmp(item, "require_credentials") == 0)
         {
             client_info->require_credentials = g_text2bool(value);

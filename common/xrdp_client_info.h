@@ -279,6 +279,9 @@ struct xrdp_client_info
 
     enum unicode_input_state unicode_input_support;
     enum xrdp_capture_code capture_code;
+
+    /* Offer the client a UDP side channel ([MS-RDPBCGR] multitransport) */
+    int enable_multitransport;
 };
 
 /*
