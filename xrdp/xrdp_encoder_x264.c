@@ -161,6 +161,14 @@ xrdp_encoder_x264_encode(void *handle, int session, int left, int top,
             xe->x264_params.rc.i_rc_method = X264_RC_CRF;
             xe->x264_params.rc.i_vbv_max_bitrate = xg->x264_param[ct].vbv_max_bitrate;
             xe->x264_params.rc.i_vbv_buffer_size = xg->x264_param[ct].vbv_buffer_size;
+            if (format == XRDP_nv12_709fr)
+            {
+                /* Without this, decoders may assume limited range */
+                xe->x264_params.vui.b_fullrange = 1;
+                xe->x264_params.vui.i_colorprim = 1; /* BT.709 */
+                xe->x264_params.vui.i_transfer = 1; /* BT.709 */
+                xe->x264_params.vui.i_colmatrix = 1; /* BT.709 */
+            }
             x264_param_apply_profile(&(xe->x264_params),
                                      xg->x264_param[ct].profile);
             xe->x264_enc_han = x264_encoder_open(&(xe->x264_params));

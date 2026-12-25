@@ -205,6 +205,17 @@ xrdp_encoder_openh264_encode(void *handle, int session, int left, int top,
                 slc->iVideoHeight = encParamExt.iPicHeight;
                 slc->iSpatialBitrate = encParamExt.iTargetBitrate;
                 slc->iMaxSpatialBitrate = encParamExt.iMaxBitrate;
+                if (format == XRDP_nv12_709fr)
+                {
+                    /* Without this, decoders may assume limited range */
+                    slc->bVideoSignalTypePresent = 1;
+                    slc->uiVideoFormat = VF_UNDEF;
+                    slc->bFullRange = 1;
+                    slc->bColorDescriptionPresent = 1;
+                    slc->uiColorPrimaries = CP_BT709;
+                    slc->uiTransferCharacteristics = TRC_BT709;
+                    slc->uiColorMatrix = CM_BT709;
+                }
                 status = ENC_INITIALIZE_EXT(
                              oe->openh264_enc_han, &encParamExt);
                 LOG(LOG_LEVEL_INFO, "xrdp_encoder_openh264_encode: "
