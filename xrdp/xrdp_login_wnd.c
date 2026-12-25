@@ -634,8 +634,23 @@ xrdp_wm_login_notify(struct xrdp_bitmap *wnd,
     }
     else if (msg == CB_ITEMCHANGE) /* combo box change */
     {
-        xrdp_wm_show_edits(wnd->wm, sender);
-        xrdp_bitmap_invalidate(wnd, 0); /* invalidate the whole dialog for now */
+        if (sender->id == 7) /* keyboard layout combo box */
+        {
+            const char *layout_str =
+                (const char *)list_get_item(sender->data_list,
+                                            sender->item_index);
+            if (layout_str != 0)
+            {
+                int layout_id = g_htoi(layout_str);
+                wnd->wm->session->client_info->keylayout = layout_id;
+                get_keymaps(layout_id, &(wnd->wm->keymap));
+            }
+        }
+        else
+        {
+            xrdp_wm_show_edits(wnd->wm, sender);
+            xrdp_bitmap_invalidate(wnd, 0); /* invalidate the whole dialog for now */
+        }
     }
 
     return 0;
@@ -1020,6 +1035,65 @@ xrdp_login_wnd_create(struct xrdp_wm *self)
     combo->id = 6;
     combo->tab_stop = 1;
     xrdp_login_load_modules(self, combo->string_list, combo->data_list);
+
+#define LOGIN_WND_LAYOUT_COMBO_ID      7
+#define LOGIN_LAYOUT_COMBO_EXTRA_WIDTH 20
+#define LOGIN_KM_PREFIX                "km-"
+#define LOGIN_KM_PREFIX_LEN            3
+#define LOGIN_KM_SUFFIX                ".toml"
+#define LOGIN_KM_HEX_LEN               8
+#define LOGIN_KM_FILENAME_LEN          (LOGIN_KM_PREFIX_LEN + LOGIN_KM_HEX_LEN + 5)
+
+    /* keyboard layout combo */
+    combo = xrdp_bitmap_create(
+                globals->ls_scaled.btn_ok_width + LOGIN_LAYOUT_COMBO_EXTRA_WIDTH,
+                combo_height,
+                self->screen->bpp, WND_TYPE_COMBO, self);
+    list_add_item(self->login_window->child_list, (long)combo);
+    combo->parent = self->login_window;
+    combo->owner = self->login_window;
+    combo->left = globals->ls_scaled.label_x_pos;
+    combo->top = globals->ls_scaled.btn_ok_y_pos;
+    combo->id = LOGIN_WND_LAYOUT_COMBO_ID;
+    combo->tab_stop = 1;
+    {
+        char cur_layout[16];
+        char name_buf[64];
+        void *dir;
+
+        g_snprintf(cur_layout, sizeof(cur_layout), "%08x",
+                   self->session->client_info->keylayout);
+        list_add_item(combo->string_list, (long)g_strdup(cur_layout));
+        list_add_item(combo->data_list, (long)g_strdup(cur_layout));
+
+        dir = g_opendir(XRDP_CFG_PATH);
+        if (dir != 0)
+        {
+            while (g_readdir(dir, name_buf, sizeof(name_buf)) == 0)
+            {
+                if (g_strlen(name_buf) == LOGIN_KM_FILENAME_LEN &&
+                        g_strncmp(name_buf, LOGIN_KM_PREFIX,
+                                  LOGIN_KM_PREFIX_LEN) == 0 &&
+                        g_strcmp(name_buf + LOGIN_KM_PREFIX_LEN +
+                                 LOGIN_KM_HEX_LEN, LOGIN_KM_SUFFIX) == 0)
+                {
+                    char hex_id[16];
+                    g_strncpy(hex_id, name_buf + LOGIN_KM_PREFIX_LEN,
+                              LOGIN_KM_HEX_LEN);
+                    hex_id[LOGIN_KM_HEX_LEN] = '\0';
+                    if (g_strcmp(hex_id, cur_layout) != 0)
+                    {
+                        list_add_item(combo->string_list,
+                                      (long)g_strdup(hex_id));
+                        list_add_item(combo->data_list,
+                                      (long)g_strdup(hex_id));
+                    }
+                }
+            }
+            g_closedir(dir);
+        }
+        combo->item_index = 0;
+    }
 
     /* OK button */
     but = xrdp_bitmap_create(globals->ls_scaled.btn_ok_width,
