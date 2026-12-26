@@ -22,6 +22,7 @@ START_TEST(test_tconfig_gfx_h264_oh264)
     /* H.264 encoder is OpenH264 */
     ck_assert_int_eq(gfxconfig.h264_encoder, XTC_H264_OPENH264);
 }
+END_TEST
 
 START_TEST(test_tconfig_gfx_h264_x264)
 {
@@ -31,6 +32,7 @@ START_TEST(test_tconfig_gfx_h264_x264)
     /* H.264 encoder is x264 */
     ck_assert_int_eq(gfxconfig.h264_encoder, XTC_H264_X264);
 }
+END_TEST
 
 START_TEST(test_tconfig_gfx_h264_undefined)
 {
@@ -40,6 +42,7 @@ START_TEST(test_tconfig_gfx_h264_undefined)
     /* H.264 encoder is x264 if undefined */
     ck_assert_int_eq(gfxconfig.h264_encoder, XTC_H264_X264);
 }
+END_TEST
 
 START_TEST(test_tconfig_gfx_h264_invalid)
 {
@@ -49,6 +52,7 @@ START_TEST(test_tconfig_gfx_h264_invalid)
     /* H.264 encoder is x264 if invalid, unknown encoder specified */
     ck_assert_int_eq(gfxconfig.h264_encoder, XTC_H264_X264);
 }
+END_TEST
 
 START_TEST(test_tconfig_gfx_oh264_load_basic)
 {
@@ -63,6 +67,7 @@ START_TEST(test_tconfig_gfx_oh264_load_basic)
     ck_assert_int_eq(gfxconfig.openh264_param[0].MaxBitrate, 0);
     ck_assert_float_eq(gfxconfig.openh264_param[0].MaxFrameRate, 60.0);
 }
+END_TEST
 
 START_TEST(test_tconfig_gfx_x264_load_basic)
 {
