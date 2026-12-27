@@ -5,9 +5,8 @@
 #include <X11/X.h> // For NoSymbol
 #include <X11/keysym.h>
 
-#include "test_xrdp.h"
-
 #include "xrdp.h"
+#include "test_xrdp.h"
 
 START_TEST(test_keymap_load__basic_load)
 {
