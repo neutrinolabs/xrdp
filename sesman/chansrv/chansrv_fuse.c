@@ -237,6 +237,7 @@ struct state_dirscan
     fuse_req_t             req;   /* Original FUSE request from opendir */
     struct fuse_file_info  fi;    /* File info struct passed to opendir */
     fuse_ino_t             pinum; /* inum of parent directory           */
+    tui64                  scan_id;
 };
 
 
@@ -361,6 +362,7 @@ struct xfuse_handle
      *       fields of this structure contain invalid values.
      */
     struct xfs_dir_handle *dir_handle;
+    tui64 scan_id;
 };
 typedef struct xfuse_handle XFUSE_HANDLE;
 
@@ -381,6 +383,7 @@ static ino_t g_clipboard_inum;               /* inode of clipboard dir      */
 static struct fuse_lowlevel_ops g_xfuse_ops; /* setup FUSE callbacks        */
 static int g_xfuse_inited = 0;               /* true when FUSE is inited    */
 static struct fuse_session *g_se = 0;
+static tui64 g_next_scan_id;
 // For the below, see the source for the fuse_session_loop() function
 static struct fuse_buf g_buffer =
 {
@@ -1131,6 +1134,20 @@ void xfuse_devredir_cb_enum_dir_add_entry(
                 /* device_id is inherited from parent */
             }
         }
+        /* The inode table also contains entries left over from earlier scans.
+         * Confirm, but never overwrite, existing attributes here. */
+        if (xinode != NULL)
+        {
+            xinode->scan_pid = 0;
+            xinode->scan_id = 0;
+            if (xinode->mode == fattr->mode && xinode->size == fattr->size &&
+                    xinode->atime == fattr->atime && xinode->mtime == fattr->mtime &&
+                    xfs_get_file_open_count(g_xfs, xinode->inum) == 0)
+            {
+                xinode->scan_id = fip->scan_id;
+                xinode->scanned_ms = g_get_elapsed_ms();
+            }
+        }
     }
 }
 
@@ -1180,6 +1197,7 @@ void xfuse_devredir_cb_enum_dir_done(struct state_dirscan *fip,
             // sees the dir_handle leaked
             //coverity[RESOURCE_LEAK:FALSE]
             xhandle->dir_handle = xfs_opendir(g_xfs, fip->pinum);
+            xhandle->scan_id = fip->scan_id;
             if (xhandle->dir_handle == NULL)
             {
                 xfuse_handle_delete(xhandle);
@@ -1188,6 +1206,7 @@ void xfuse_devredir_cb_enum_dir_done(struct state_dirscan *fip,
             else
             {
                 fi->fh = xfuse_handle_to_fuse_handle(xhandle);
+                xfs_get(g_xfs, fip->pinum)->open_scan = fip->scan_id;
                 fuse_reply_open(fip->req, &fip->fi);
             }
         }
@@ -1771,10 +1790,25 @@ static void xfuse_cb_lookup(fuse_req_t req, fuse_ino_t parent, const char *name)
         }
         else
         {
-            /* specified file resides on redirected share
-             *
-             * We always look these up, and relying on libfuse to do sane
-             * caching */
+            /* Only the reader of this still-open listing can reuse its data. */
+            xinode = xfs_lookup_in_dir(g_xfs, parent, name);
+            if (xinode != NULL && parent_xinode->open_scan != 0 &&
+                    parent_xinode->open_scan == xinode->scan_id &&
+                    xinode->scan_pid > 0 && xinode->scan_pid == fuse_req_ctx(req)->pid)
+            {
+                double age = (g_get_elapsed_ms() - xinode->scanned_ms) / 1000.0;
+                if (age < XFUSE_ENTRY_TIMEOUT && age < XFUSE_ATTR_TIMEOUT)
+                {
+                    struct fuse_entry_param e;
+                    xfs_inode_to_fuse_entry_param(xinode, &e);
+                    /* Revalidate the next path lookup here, not from the
+                     * kernel's cache, so that closedir ends the shortcut. */
+                    e.entry_timeout = 0;
+                    e.attr_timeout -= age;
+                    fuse_reply_entry(req, &e);
+                    return;
+                }
+            }
             struct state_lookup *fip = g_new0(struct state_lookup, 1);
             char *full_path = get_name_for_entry_in_parent(parent, name);
 
@@ -1800,7 +1834,7 @@ static void xfuse_cb_lookup(fuse_req_t req, fuse_ino_t parent, const char *name)
                  * and generation. If it's not remote any more this means we
                  * can remove it when we get the response
                  */
-                if ((xinode = xfs_lookup_in_dir(g_xfs, parent, name)) != NULL)
+                if (xinode != NULL)
                 {
                     fip->existing_inum = xinode->inum;
                     fip->existing_generation = xinode->generation;
@@ -1930,6 +1964,10 @@ static void xfuse_cb_readdir(fuse_req_t req, fuse_ino_t ino, size_t size,
             if (xfuse_dirbuf_add1(req, &b, xinode, new_off) == 0)
             {
                 break; /* buffer is full */
+            }
+            if (xhandle->scan_id != 0 && xhandle->scan_id == xinode->scan_id)
+            {
+                xinode->scan_pid = fuse_req_ctx(req)->pid;
             }
             /* Make sure we get the next entry next time */
             off = new_off;
@@ -2734,6 +2772,7 @@ static void xfuse_cb_opendir(fuse_req_t req, fuse_ino_t ino,
             fip->req = req;
             fip->pinum = ino;
             fip->fi = *fi;
+            fip->scan_id = ++g_next_scan_id;
 
             /* we want path minus 'root node of the share' */
             cptr = filename_on_device(full_path);
@@ -2766,6 +2805,11 @@ static void xfuse_cb_releasedir(fuse_req_t req, fuse_ino_t ino,
                                 struct fuse_file_info *fi)
 {
     XFUSE_HANDLE *xhandle = xfuse_handle_from_fuse_handle(fi->fh);
+    XFS_INODE *dir = xfs_get(g_xfs, ino);
+    if (dir != NULL && dir->open_scan == xhandle->scan_id)
+    {
+        dir->open_scan = 0;
+    }
     xfs_closedir(g_xfs, xhandle->dir_handle);
     xhandle->dir_handle = NULL;
     xfuse_handle_delete(xhandle);
@@ -2941,6 +2985,7 @@ static void update_inode_file_attributes(const struct file_attr *fattr,
 
     if (updated)
     {
+        xinode->scan_id = 0;
         xinode->ctime = time(0);
     }
 }
