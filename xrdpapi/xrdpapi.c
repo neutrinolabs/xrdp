@@ -35,6 +35,7 @@
 #include <poll.h>
 
 #include "log.h"
+#include "os_calls.h"
 #include "xrdp_constants.h"
 #include "xrdp_sockets.h"
 #include "string_calls.h"
@@ -44,6 +45,12 @@
 struct wts_obj
 {
     int fd;
+    int is_dvc;
+    int failed;
+    /* Preserve partial headers and payloads across reads and timeouts. */
+    unsigned char header[4];
+    unsigned int header_bytes;
+    unsigned int remaining;
     char display_name[MAX_DISPLAY_NAME_SIZE];
 };
 
@@ -115,7 +122,8 @@ VirtualChannelOpen(unsigned int SessionId, const char *pVirtualName,
         struct xrdp_chan_connect connect_data;
     } cd = {0};
 
-    uint32_t connect_result;
+    uint32_t reply[2]; /* status, followed by the wire ID for a DVC */
+    int reply_size;
     int lerrno;
 
     if (SessionId != WTS_CURRENT_SESSION)
@@ -193,7 +201,9 @@ VirtualChannelOpen(unsigned int SessionId, const char *pVirtualName,
         return NULL;
     }
 
-    cd.connect_data.version = XRDPAPI_CONNECT_PDU_VERSION;
+    wts->is_dvc = private_chan == 0 && flags != 0;
+    cd.connect_data.version = wts->is_dvc ? XRDPAPI_CONNECT_DVC_VERSION :
+                              XRDPAPI_CONNECT_SVC_VERSION;
     cd.connect_data.private_chan = private_chan;
     cd.connect_data.flags = flags;
     strlcpy(cd.connect_data.name, pVirtualName, sizeof(cd.connect_data.name));
@@ -216,8 +226,8 @@ VirtualChannelOpen(unsigned int SessionId, const char *pVirtualName,
     }
 
     /* get response */
-    if (myrecv(wts->fd, &connect_result, sizeof(connect_result)) !=
-            sizeof(connect_result))
+    reply_size = wts->is_dvc ? sizeof(reply) : sizeof(reply[0]);
+    if (myrecv(wts->fd, reply, reply_size) != reply_size)
     {
         LOG(LOG_LEVEL_ERROR, "WTSVirtualChannelOpenEx: myrecv failed");
         *errcode = WTS_E_RESOURCE_ERROR;
@@ -225,7 +235,7 @@ VirtualChannelOpen(unsigned int SessionId, const char *pVirtualName,
         return NULL;
     }
 
-    if (connect_result != 0)
+    if (reply[0] != 0)
     {
         LOG(LOG_LEVEL_ERROR, "WTSVirtualChannelOpenEx: connect_data not ok");
         *errcode = WTS_E_RESOURCE_ERROR;
@@ -304,15 +314,16 @@ mysend(int sck, const void *adata, int bytes)
     sent = 0;
     while (sent < bytes)
     {
-        if (can_send(sck, 100, 0))
+        if (!can_send(sck, 5000, 0))
         {
-            error = send(sck, data + sent, bytes - sent, MSG_NOSIGNAL);
-            if (error < 1)
-            {
-                return -1;
-            }
-            sent += error;
+            return -1;
         }
+        error = send(sck, data + sent, bytes - sent, MSG_NOSIGNAL);
+        if (error < 1)
+        {
+            return -1;
+        }
+        sent += error;
     }
     return sent;
 }
@@ -334,15 +345,16 @@ myrecv(int sck, void *adata, int bytes)
     recd = 0;
     while (recd < bytes)
     {
-        if (can_recv(sck, 100, 0))
+        if (!can_recv(sck, 500, 0))
         {
-            error = recv(sck, data + recd, bytes - recd, MSG_NOSIGNAL);
-            if (error < 1)
-            {
-                return -1;
-            }
-            recd += error;
+            return -1;
         }
+        error = recv(sck, data + recd, bytes - recd, MSG_NOSIGNAL);
+        if (error < 1)
+        {
+            return -1;
+        }
+        recd += error;
     }
     return recd;
 }
@@ -364,6 +376,15 @@ mypeek(int sck, void *adata, int bytes)
         error = recv(sck, adata, bytes, MSG_NOSIGNAL | MSG_PEEK);
     }
     return error;
+}
+
+/* shutdown() alone may leave already queued bytes readable. Keep the
+ * descriptor until WTSVirtualChannelClose(), but reject further I/O. */
+static void
+abort_dvc(struct wts_obj *wts)
+{
+    wts->failed = 1;
+    shutdown(wts->fd, SHUT_RDWR);
 }
 
 /*
@@ -388,11 +409,36 @@ WTSVirtualChannelWrite(void *hChannelHandle, const char *Buffer,
         return 0;
     }
 
+    if (wts->failed)
+    {
+        return 0;
+    }
+    if (Length == 0)
+    {
+        return 1; /* A zero-length DVC frame is reserved for CLOSE. */
+    }
+    if (wts->is_dvc && Length > XRDPAPI_DVC_PDU_MAX)
+    {
+        return 0;
+    }
     if (!can_send(wts->fd, 0, 0))
     {
         return 1;    /* can't write now, ok to try again */
     }
 
+    if (wts->is_dvc)
+    {
+        const unsigned char header[4] =
+        {
+            (unsigned char)Length, (unsigned char)(Length >> 8),
+            (unsigned char)(Length >> 16), (unsigned char)(Length >> 24)
+        };
+        if (mysend(wts->fd, header, sizeof(header)) != sizeof(header))
+        {
+            abort_dvc(wts);
+            return 0;
+        }
+    }
     rv = mysend(wts->fd, Buffer, Length);
 
     LOG_DEVEL(LOG_LEVEL_DEBUG, "WTSVirtualChannelWrite: mysend() returned %d", rv);
@@ -404,7 +450,11 @@ WTSVirtualChannelWrite(void *hChannelHandle, const char *Buffer,
         return 1;
     }
 
-    /* fatal error */
+    if (wts->is_dvc)
+    {
+        /* Never append a new message to a truncated frame. */
+        abort_dvc(wts);
+    }
     return 0;
 }
 
@@ -424,14 +474,37 @@ WTSVirtualChannelRead(void *hChannelHandle, unsigned int TimeOut,
 
     wts = (struct wts_obj *)hChannelHandle;
 
-    if (wts == 0)
+    *pBytesRead = 0;
+    if (wts == NULL || wts->failed)
     {
         return 0;
     }
 
-    if (can_recv(wts->fd, TimeOut, 0))
+    if (BufferSize == 0)
     {
-        rv = recv(wts->fd, Buffer, BufferSize, 0);
+        return 1;
+    }
+
+    /* Use the caller's single timeout for the header and the payload.
+     * Leave unread payload on the socket for WTSVirtualFileHandle pollers. */
+    unsigned int start = g_get_elapsed_ms();
+    unsigned int wait_ms = TimeOut;
+    while (can_recv(wts->fd, wait_ms, 0))
+    {
+        int read_header = wts->is_dvc && wts->remaining == 0;
+        if (read_header)
+        {
+            rv = recv(wts->fd, wts->header + wts->header_bytes,
+                      sizeof(wts->header) - wts->header_bytes, 0);
+        }
+        else
+        {
+            if (wts->is_dvc && BufferSize > wts->remaining)
+            {
+                BufferSize = wts->remaining;
+            }
+            rv = recv(wts->fd, Buffer, BufferSize, 0);
+        }
 
         if (rv == -1)
         {
@@ -440,7 +513,6 @@ WTSVirtualChannelRead(void *hChannelHandle, unsigned int TimeOut,
             if ((lerrno == EWOULDBLOCK) || (lerrno == EAGAIN) ||
                     (lerrno == EINPROGRESS))
             {
-                *pBytesRead = 0;
                 return 1;
             }
 
@@ -450,14 +522,35 @@ WTSVirtualChannelRead(void *hChannelHandle, unsigned int TimeOut,
         {
             return 0;
         }
-        else if (rv > 0)
+        if (!read_header)
         {
+            if (wts->is_dvc)
+            {
+                wts->remaining -= rv;
+            }
             *pBytesRead = rv;
             return 1;
         }
-    }
 
-    *pBytesRead = 0;
+        wts->header_bytes += rv;
+        if (wts->header_bytes == sizeof(wts->header))
+        {
+            const unsigned char *h = wts->header;
+            wts->remaining = h[0] | (h[1] << 8) | (h[2] << 16) |
+                             ((uint32_t)h[3] << 24);
+            wts->header_bytes = 0;
+            if (wts->remaining == 0 || wts->remaining > XRDPAPI_DVC_PDU_MAX)
+            {
+                abort_dvc(wts);
+                return 0;
+            }
+        }
+        unsigned int elapsed = g_get_elapsed_ms() - start;
+        if (TimeOut != UINT32_MAX)
+        {
+            wait_ms = elapsed < TimeOut ? TimeOut - elapsed : 0;
+        }
+    }
     return 1;
 }
 

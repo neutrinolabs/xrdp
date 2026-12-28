@@ -45,7 +45,14 @@ enum
  * Information to connect to a channel using xrdpapi
  */
 #define XRDPAPI_CONNECT_PDU_LEN 384 // Connect PDU is always this length
-#define XRDPAPI_CONNECT_PDU_VERSION 1 // Current connnect PDU version
+/* Static and private channels retain the original status and byte stream. */
+#define XRDPAPI_CONNECT_SVC_VERSION 1
+
+/* Dynamic channels return native status and wire ID, followed by messages
+ * prefixed with a 32-bit little-endian length. Zero requests or confirms
+ * a close. Reject the old unframed DVC protocol at connection time. */
+#define XRDPAPI_CONNECT_DVC_VERSION 2
+#define XRDPAPI_DVC_PDU_MAX (1024 * 1024 + 65536 + 32)
 
 struct xrdp_chan_connect
 {

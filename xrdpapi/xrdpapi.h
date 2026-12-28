@@ -126,6 +126,10 @@ void *WTSVirtualChannelOpen(void *hServer, unsigned int SessionId,
 void *WTSVirtualChannelOpenEx(unsigned int SessionId,
                               const char *pVirtualName, unsigned int flags);
 
+/* Each non-empty write to a dynamic channel sends one message. A read
+ * returns at most the remaining payload of one message. Use the descriptor
+ * from WTSVirtualFileHandle for polling and these calls for payload I/O.
+ * Callers must serialize access to a channel handle. */
 int WTSVirtualChannelWrite(void *hChannelHandle, const char *Buffer,
                            unsigned int Length, unsigned int *pBytesWritten);
 

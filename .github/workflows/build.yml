@@ -202,6 +202,45 @@ jobs:
           name: test-suite-distcheck-${{ matrix.cc }}-${{ matrix.feature_set }}
           path: ${{ github.workspace }}/xrdp-*/_build/sub/tests/xrdp/test-suite.log
 
+  framed_dvc:
+    name: Framed dynamic channels and WTS ECHO
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      # Checkout needs Git for submodules in the minimal container.
+      - name: Install Git and test dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git lsb-release python3 util-linux xvfb
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Build and install xrdp in the container
+        run: |
+          scripts/install_xrdp_build_dependencies_with_apt.sh min amd64
+          ./bootstrap
+          ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var \
+              --with-socketdir=/run/xrdp --disable-jpeg --disable-fuse \
+              --disable-mp3lame --disable-fdkaac --disable-opus \
+              --disable-rfxcodec --disable-painter --disable-pixman
+          make -j "$(nproc)"
+          make install
+      - name: Exercise chansrv and the WTS client as an unprivileged user
+        run: |
+          uid=$(id -u nobody)
+          install -d -m 1777 /tmp/.X11-unix
+          install -d -m 0755 /run/xrdp
+          install -d -m 0700 -o "$uid" -g "$(id -g nobody)" "/run/xrdp/$uid"
+          runuser -u nobody -- python3 -B tests/check_framed_dvc.py \
+              --isolated-container --chansrv /usr/sbin/xrdp-chansrv \
+              --simple ./xrdpapi/xrdp-xrdpapi-simple
+
   cppcheck:
     name: cppcheck
     runs-on: ubuntu-latest
