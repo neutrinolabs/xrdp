@@ -1189,6 +1189,19 @@ xrdp_rdp_send_control(struct xrdp_rdp *self, int action,
 }
 
 /*****************************************************************************/
+/* Send the server's finalization PDUs which follow the client's
+ * TS_CONFIRM_ACTIVE_PDU ([MS-RDPBCGR] 1.3.1.1) */
+int
+xrdp_rdp_send_sync_and_cooperate(struct xrdp_rdp *self)
+{
+    if (xrdp_rdp_send_synchronise(self) != 0)
+    {
+        return 1;
+    }
+    return xrdp_rdp_send_control(self, RDP_CTL_COOPERATE, 0, 0);
+}
+
+/*****************************************************************************/
 /* Process a [MS-RDPBCGR] TS_CONTROL_PDU message */
 static int
 xrdp_rdp_process_data_control(struct xrdp_rdp *self, struct stream *s)
@@ -1209,11 +1222,8 @@ xrdp_rdp_process_data_control(struct xrdp_rdp *self, struct stream *s)
     if (action == RDP_CTL_REQUEST_CONTROL)
     {
         LOG_DEVEL(LOG_LEVEL_DEBUG, "Responding to [MS-RDPBCGR] TS_CONTROL_PDU "
-                  "action CTRLACTION_REQUEST_CONTROL with 3 messages: "
-                  "TS_SYNCHRONIZE_PDU, TS_CONTROL_PDU with CTRLACTION_COOPERATE, "
-                  " and TS_CONTROL_PDU with CTRLACTION_GRANTED_CONTROL");
-        xrdp_rdp_send_synchronise(self);
-        xrdp_rdp_send_control(self, RDP_CTL_COOPERATE, 0, 0);
+                  "action CTRLACTION_REQUEST_CONTROL with TS_CONTROL_PDU "
+                  "action CTRLACTION_GRANTED_CONTROL");
         xrdp_rdp_send_control(self, RDP_CTL_GRANT_CONTROL,
                               self->mcs_channel, 0x03ea);
     }

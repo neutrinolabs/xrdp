@@ -464,6 +464,8 @@ xrdp_rdp_incoming(struct xrdp_rdp *self);
 int
 xrdp_rdp_process_data(struct xrdp_rdp *self, struct stream *s);
 int
+xrdp_rdp_send_sync_and_cooperate(struct xrdp_rdp *self);
+int
 xrdp_rdp_disconnect(struct xrdp_rdp *self);
 int
 xrdp_rdp_send_deactivate(struct xrdp_rdp *self);
