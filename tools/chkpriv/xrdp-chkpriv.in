@@ -214,12 +214,15 @@ else
     errors=$(( errors + 1 ))
 fi
 
-# Are cert and key readable (but NOT writeable) by the user?
+# Are xrdp.ini, cert and key readable (but NOT writeable) by the user?
 #
-# These aren't necessarily our files, so we can't be too prescriptive about
-# privileges.  On Debian for example, we might be using the 'ssl-cert'
-# group to obtain access to /etc/ssl/private/ssl-cert-snakeoil.key
-for file in "$certificate" "$key_file"; do
+# xrdp.ini is read again by xrdp after it has dropped privileges. It can be
+# world-readable, or readable by the runtime group only.
+#
+# The cert and key aren't necessarily our files, so we can't be too
+# prescriptive about privileges.  On Debian for example, we might be using the
+# 'ssl-cert' group to obtain access to /etc/ssl/private/ssl-cert-snakeoil.key
+for file in "$XRDP_INI" "$certificate" "$key_file"; do
     if ! [ -e "$file" ]; then
         print_ng
         echo "$file does not exist"
