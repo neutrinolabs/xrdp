@@ -48,7 +48,8 @@ test_xrdp_SOURCES = \
     test_xrdp_region.c \
     test_tconfig.c \
     test_bitmap_load.c \
-    test_backend_input.c
+    test_backend_input.c \
+    test_xrdp_mt_listen.c
 
 test_xrdp_CFLAGS = \
     -D IMAGEDIR=\"$(srcdir)\" \
@@ -72,6 +73,7 @@ test_xrdp_LDADD = \
     $(top_builddir)/xrdp/xrdp_cache.o \
     $(top_builddir)/xrdp/xrdp_region.o \
     $(top_builddir)/xrdp/xrdp_listen.o \
+    $(top_builddir)/xrdp/xrdp_mt_listen.o \
     $(top_builddir)/xrdp/xrdp_bitmap.o \
     $(top_builddir)/xrdp/xrdp_painter.o \
     $(top_builddir)/xrdp/xrdp_encoder.o \

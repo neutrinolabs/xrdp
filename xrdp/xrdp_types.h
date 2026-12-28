@@ -617,6 +617,11 @@ struct xrdp_process
     //int app_sck;
     tbus done_event;
     int session_id;
+    /* Our end of the socketpair the listener passes UDP side channels on,
+     * or -1 */
+    int mt_ctrl_sck;
+    /* Multitransport security cookie chosen by the listener */
+    char mt_cookie[16];
 };
 
 /* rdp listener */
@@ -628,6 +633,14 @@ struct xrdp_listen
     struct list *fork_list;
     tbus pro_done_event;
     struct xrdp_startup_params *startup_params;
+    struct xrdp_mt_listen *mt; /* UDP side channels, or NULL */
+};
+
+/* Passed between the xrdp_mt_listen_*fork* calls in xrdp_mt_listen.c */
+struct xrdp_mt_fork_info
+{
+    int ctrl_scks[2]; /* [0] for the listener, [1] for the child */
+    char cookie[16];
 };
 
 /* region */
@@ -770,6 +783,7 @@ struct xrdp_startup_params
     int tcp_nodelay;
     int tcp_keepalive;
     int use_vsock;
+    int enable_multitransport;
     // These should be local users/groups, and so we shouldn't need
     // a lot of storage for them.
     char runtime_user[64];

@@ -44,6 +44,7 @@ xrdp_process_create(struct xrdp_listen *owner, tbus done_event)
     g_snprintf(event_name, 255, "xrdp_%8.8x_process_self_term_event_%8.8x",
                pid, self->session_id);
     self->self_term_event = g_create_wait_obj(event_name);
+    self->mt_ctrl_sck = -1;
     return self;
 }
 
@@ -57,6 +58,10 @@ xrdp_process_delete(struct xrdp_process *self)
     }
 
     g_delete_wait_obj(self->self_term_event);
+    if (self->mt_ctrl_sck >= 0)
+    {
+        g_sck_close(self->mt_ctrl_sck);
+    }
     libxrdp_exit(self->session);
     xrdp_wm_delete(self->wm);
     trans_delete(self->server_trans);
@@ -221,6 +226,32 @@ xrdp_process_data_in(struct trans *self)
 }
 
 /*****************************************************************************/
+/* Receives a UDP side channel from the listener, and hands it to libxrdp */
+static void
+xrdp_process_mt_recv(struct xrdp_process *self)
+{
+    char syn[2048];
+    int udp_sck;
+    int len;
+
+    len = xrdp_mt_listen_child_recv(self->mt_ctrl_sck, syn, sizeof(syn),
+                                    &udp_sck);
+    if (len > 0)
+    {
+        /* libxrdp owns the socket now */
+        libxrdp_udp_attach(self->session, udp_sck, syn, len);
+    }
+    else if (len == 0)
+    {
+        /* Stop waiting on it, or it stays readable */
+        LOG(LOG_LEVEL_INFO, "The xrdp listener has gone: no more UDP side "
+            "channels can arrive for this connection");
+        g_sck_close(self->mt_ctrl_sck);
+        self->mt_ctrl_sck = -1;
+    }
+}
+
+/*****************************************************************************/
 int
 xrdp_process_main_loop(struct xrdp_process *self)
 {
@@ -248,6 +279,11 @@ xrdp_process_main_loop(struct xrdp_process *self)
     self->session->callback = callback;
     /* this function is just above */
     self->session->is_term = xrdp_is_term;
+    if (self->mt_ctrl_sck >= 0)
+    {
+        /* Our listener can pass us a UDP side channel */
+        libxrdp_enable_multitransport(self->session, self->mt_cookie);
+    }
 
     if (libxrdp_process_incoming(self->session) == 0)
     {
@@ -264,10 +300,16 @@ xrdp_process_main_loop(struct xrdp_process *self)
             wobjs_count = 0;
             robjs[robjs_count++] = term_obj;
             robjs[robjs_count++] = self->self_term_event;
+            if (self->mt_ctrl_sck >= 0)
+            {
+                robjs[robjs_count++] = self->mt_ctrl_sck;
+            }
             xrdp_wm_get_wait_objs(self->wm, robjs, &robjs_count,
                                   wobjs, &wobjs_count, &timeout);
             trans_get_wait_objs_rw(self->server_trans, robjs, &robjs_count,
                                    wobjs, &wobjs_count, &timeout);
+            libxrdp_udp_get_wait_objs(self->session, robjs, &robjs_count,
+                                      &timeout);
             /* wait */
             if (g_obj_wait(robjs, robjs_count, wobjs, wobjs_count, timeout) != 0)
             {
@@ -284,6 +326,17 @@ xrdp_process_main_loop(struct xrdp_process *self)
             }
 
             if (g_is_wait_obj_set(self->self_term_event))
+            {
+                break;
+            }
+
+            if (self->mt_ctrl_sck >= 0 &&
+                    g_sck_can_recv(self->mt_ctrl_sck, 0))
+            {
+                xrdp_process_mt_recv(self);
+            }
+
+            if (libxrdp_udp_check_wait_objs(self->session) != 0)
             {
                 break;
             }

@@ -80,6 +80,7 @@ xrdp_SOURCES = \
   xrdp_login_lvgl.h \
   xrdp_mm.c \
   xrdp_mm_ccp.c \
+  xrdp_mt_listen.c \
   xrdp_mm.h \
   xrdp_painter.c \
   xrdp_process.c \
