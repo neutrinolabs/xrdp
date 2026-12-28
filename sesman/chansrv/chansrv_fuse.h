@@ -80,7 +80,8 @@ struct state_statfs;
 void xfuse_devredir_cb_enum_dir_add_entry(
     struct state_dirscan *fip,
     const char *name,
-    const struct file_attr *fattr);
+    const struct file_attr *fattr,
+    int is_reparse_point);
 void xfuse_devredir_cb_enum_dir_done(struct state_dirscan *fip,
                                      enum NTSTATUS IoStatus);
 

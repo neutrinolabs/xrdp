@@ -763,7 +763,6 @@ xfs_increment_file_open_count(struct xfs_fs *xfs, fuse_ino_t inum)
             (xino->pub.mode & S_IFREG) != 0)
     {
         ++xino->open_count;
-        xino->pub.scan_id = 0;
     }
 }
 

@@ -58,7 +58,7 @@ typedef struct xfs_inode
     tui32           generation;        /* Changes if inode is reused        */
     tui64           scan_id;           /* Directory scan confirming metadata */
     tui64           open_scan;         /* Active listing of this directory  */
-    unsigned int    scanned_ms;        /* When that entry arrived           */
+    unsigned int    scan_done_ms;      /* When the directory scan finished  */
     pid_t           scan_pid;          /* Reader that received this name    */
     char            is_redirected;     /* file is on redirected device      */
     tui32           device_id;         /* device ID of redirected device    */

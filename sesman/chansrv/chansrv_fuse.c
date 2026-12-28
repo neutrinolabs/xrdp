@@ -88,7 +88,8 @@ int xfuse_add_clip_dir_item(const char *filename,
 void xfuse_devredir_cb_enum_dir_add_entry(
     struct state_dirscan *fip,
     const char *name,
-    const struct file_attr *fattr)
+    const struct file_attr *fattr,
+    int is_reparse_point)
 {}
 void xfuse_devredir_cb_enum_dir_done(struct state_dirscan *fip,
                                      enum NTSTATUS IoStatus)
@@ -1090,7 +1091,8 @@ static int xfuse_deinit_xrdp_fs(void)
 void xfuse_devredir_cb_enum_dir_add_entry(
     struct state_dirscan *fip,
     const char *name,
-    const struct file_attr *fattr)
+    const struct file_attr *fattr,
+    int is_reparse_point)
 {
     XFS_INODE *xinode = NULL;
 
@@ -1134,18 +1136,17 @@ void xfuse_devredir_cb_enum_dir_add_entry(
                 /* device_id is inherited from parent */
             }
         }
-        /* The inode table also contains entries left over from earlier scans.
-         * Confirm, but never overwrite, existing attributes here. */
+        /* A reparse point can describe the link rather than its target.
+         * Never reuse file sizes: a stale size can truncate a buffered read. */
         if (xinode != NULL)
         {
             xinode->scan_pid = 0;
             xinode->scan_id = 0;
-            if (xinode->mode == fattr->mode && xinode->size == fattr->size &&
-                    xinode->atime == fattr->atime && xinode->mtime == fattr->mtime &&
-                    xfs_get_file_open_count(g_xfs, xinode->inum) == 0)
+            if (!is_reparse_point && S_ISDIR(fattr->mode) &&
+                    xinode->mode == fattr->mode && xinode->size == fattr->size &&
+                    xinode->atime == fattr->atime && xinode->mtime == fattr->mtime)
             {
                 xinode->scan_id = fip->scan_id;
-                xinode->scanned_ms = g_get_elapsed_ms();
             }
         }
     }
@@ -1159,6 +1160,8 @@ void xfuse_devredir_cb_enum_dir_add_entry(
 void xfuse_devredir_cb_enum_dir_done(struct state_dirscan *fip,
                                      enum NTSTATUS IoStatus)
 {
+    XFS_INODE *dir;
+
     LOG_DEVEL(LOG_LEVEL_DEBUG, "fip=%p IoStatus=0x%x", fip, IoStatus);
 
     /*
@@ -1177,7 +1180,7 @@ void xfuse_devredir_cb_enum_dir_done(struct state_dirscan *fip,
         }
         fuse_reply_err(fip->req, status);
     }
-    else if (!xfs_get(g_xfs, fip->pinum))
+    else if ((dir = xfs_get(g_xfs, fip->pinum)) == NULL)
     {
         LOG_DEVEL(LOG_LEVEL_ERROR, "inode %ld is not valid", fip->pinum);
         fuse_reply_err(fip->req, ENOENT);
@@ -1206,7 +1209,9 @@ void xfuse_devredir_cb_enum_dir_done(struct state_dirscan *fip,
             else
             {
                 fi->fh = xfuse_handle_to_fuse_handle(xhandle);
-                xfs_get(g_xfs, fip->pinum)->open_scan = fip->scan_id;
+                /* FUSE can't use any of the names until opendir returns. */
+                dir->open_scan = fip->scan_id;
+                dir->scan_done_ms = g_get_elapsed_ms();
                 fuse_reply_open(fip->req, &fip->fi);
             }
         }
@@ -1796,7 +1801,7 @@ static void xfuse_cb_lookup(fuse_req_t req, fuse_ino_t parent, const char *name)
                     parent_xinode->open_scan == xinode->scan_id &&
                     xinode->scan_pid > 0 && xinode->scan_pid == fuse_req_ctx(req)->pid)
             {
-                double age = (g_get_elapsed_ms() - xinode->scanned_ms) / 1000.0;
+                double age = (g_get_elapsed_ms() - parent_xinode->scan_done_ms) / 1000.0;
                 if (age < XFUSE_ENTRY_TIMEOUT && age < XFUSE_ATTR_TIMEOUT)
                 {
                     struct fuse_entry_param e;
