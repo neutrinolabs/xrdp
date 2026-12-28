@@ -60,6 +60,7 @@ typedef struct xfs_inode
     tui64           open_scan;         /* Active listing of this directory  */
     unsigned int    scan_done_ms;      /* When the directory scan finished  */
     pid_t           scan_pid;          /* Reader that received this name    */
+    char            listed_file;       /* Last file lookup used scan data  */
     char            is_redirected;     /* file is on redirected device      */
     tui32           device_id;         /* device ID of redirected device    */
     int             lindex;            /* used in clipboard operations      */
