@@ -191,6 +191,9 @@ int xfuse_path_in_xfuse_fs(const char *path)
 
 #define XFUSE_ATTR_TIMEOUT      5.0
 #define XFUSE_ENTRY_TIMEOUT     5.0
+/* Reading some files to determine their type can take most of a listing.
+ * This limit applies only to the reader of a still-open directory. */
+#define XFUSE_SCAN_TIMEOUT_MS   60000U
 
 
 extern struct config_chansrv *g_cfg; /* in chansrv.c */
@@ -1871,15 +1874,14 @@ static void xfuse_cb_lookup(fuse_req_t req, fuse_ino_t parent, const char *name)
                     xfs_get_file_open_count(g_xfs, xinode->inum) == 0 &&
                     xinode->scan_pid > 0 && xinode->scan_pid == fuse_req_ctx(req)->pid)
             {
-                double age = (g_get_elapsed_ms() - parent_xinode->scan_done_ms) / 1000.0;
-                if (age < XFUSE_ENTRY_TIMEOUT && age < XFUSE_ATTR_TIMEOUT)
+                if (g_get_elapsed_ms() - parent_xinode->scan_done_ms < XFUSE_SCAN_TIMEOUT_MS)
                 {
                     struct fuse_entry_param e;
                     xfs_inode_to_fuse_entry_param(xinode, &e);
                     /* Revalidate the next path lookup here, not from the
                      * kernel's cache, so that closedir ends the shortcut. */
                     e.entry_timeout = 0;
-                    e.attr_timeout -= age;
+                    e.attr_timeout = 1.0;
                     xinode->listed_file = S_ISREG(xinode->mode);
                     fuse_reply_entry(req, &e);
                     return;
