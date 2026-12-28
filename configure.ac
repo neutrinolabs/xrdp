@@ -124,6 +124,15 @@ AC_ARG_ENABLE(neutrinordp, AS_HELP_STRING([--enable-neutrinordp],
               [], [enable_neutrinordp=no])
 AM_CONDITIONAL(XRDP_NEUTRINORDP, [test x$enable_neutrinordp = xyes])
 
+AC_ARG_ENABLE(freerdp, AS_HELP_STRING([--enable-freerdp],
+              [Build RDP proxy module using FreeRDP 3 or 2 (default: no)]),
+              [], [enable_freerdp=no])
+AM_CONDITIONAL(XRDP_FREERDP, [test x$enable_freerdp = xyes])
+if test "x$enable_neutrinordp" = "xyes" && test "x$enable_freerdp" = "xyes"
+then
+  AC_MSG_ERROR([--enable-neutrinordp and --enable-freerdp are mutually exclusive])
+fi
+
 AC_ARG_ENABLE(jpeg, AS_HELP_STRING([--enable-jpeg],
               [Build jpeg module (default: no)]),
               [], [enable_jpeg=no])
@@ -484,6 +493,19 @@ then
 fi
 
 AS_IF( [test "x$enable_neutrinordp" = "xyes"] , [PKG_CHECK_MODULES(FREERDP, freerdp >= 1.0.0)] )
+# Use FreeRDP 3 if it is available, otherwise FreeRDP 2
+AS_IF( [test "x$enable_freerdp" = "xyes"] ,
+       [PKG_CHECK_MODULES(FREERDP3, [freerdp3 >= 3.0.0 winpr3 >= 3.0.0],
+            [LIBFREERDP_CFLAGS=$FREERDP3_CFLAGS
+             LIBFREERDP_LIBS=$FREERDP3_LIBS
+             enable_freerdp="yes (FreeRDP 3)"],
+            [PKG_CHECK_MODULES(FREERDP2, [freerdp2 >= 2.11.0 winpr2 >= 2.11.0],
+                 [LIBFREERDP_CFLAGS=$FREERDP2_CFLAGS
+                  LIBFREERDP_LIBS=$FREERDP2_LIBS
+                  enable_freerdp="yes (FreeRDP 2)"],
+                 [AC_MSG_ERROR([--enable-freerdp needs FreeRDP 3, or FreeRDP 2.11.0 or later])])])] )
+AC_SUBST(LIBFREERDP_CFLAGS)
+AC_SUBST(LIBFREERDP_LIBS)
 
 # checking for libjpeg
 if test "x$enable_jpeg" = "xyes"
@@ -691,6 +713,7 @@ AC_CONFIG_FILES([
   libxrdp/Makefile
   Makefile
   neutrinordp/Makefile
+  freerdp/Makefile
   pkgconfig/Makefile
   pkgconfig/xrdp.pc
   pkgconfig/xrdp-uninstalled.pc
@@ -731,6 +754,7 @@ echo "  opus                            $enable_opus"
 echo "  fdkaac                          $enable_fdkaac"
 echo "  jpeg                            $enable_jpeg"
 echo "  turbo jpeg                      $enable_tjpeg"
+echo "  freerdp                         $enable_freerdp"
 echo "  rfxcodec                        $enable_rfxcodec"
 echo "  x264                            $enable_x264"
 echo "  openh264                        $enable_openh264"

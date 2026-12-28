@@ -28,6 +28,12 @@ else
 NEUTRINORDPDIR =
 endif
 
+if XRDP_FREERDP
+FREERDPDIR = freerdp
+else
+FREERDPDIR =
+endif
+
 if XRDP_XRDPVR
 XRDPVRDIR = xrdpvr
 else
@@ -60,6 +66,7 @@ SUBDIRS = \
   vnc \
   xup \
   $(NEUTRINORDPDIR) \
+  $(FREERDPDIR) \
   libipm \
   libxrdp \
   $(PAINTERDIR) \

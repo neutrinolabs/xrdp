@@ -4,6 +4,10 @@ set -eufx
 FEATURE_SET=min
 ARCH=amd64
 
+# Major version of FreeRDP (2 or 3) to install for the max feature set.
+# Set this in the environment to override the default.
+FREERDP_VERSION=${FREERDP_VERSION:-3}
+
 # See apt.conf(5)
 DEBUG_OPTS=
 #DEBUG_OPTS="$DEBUG_OPTS -oDebug::pkgProblemResolver=1"
@@ -46,6 +50,14 @@ if [ $# -ge 1 ]; then
     shift
 fi
 APT_EXTRA_ARGS="$@"
+
+case "$FREERDP_VERSION" in
+    2|3) ;;
+    *)
+        echo "unsupported FreeRDP version: $FREERDP_VERSION"
+        exit 1
+        ;;
+esac
 
 # common build tools for all architectures and feature sets
 PACKAGES=" \
@@ -108,7 +120,8 @@ in
                     libopus-dev \
                     libpixman-1-dev \
                     libx264-dev \
-                    libopenh264-dev"
+                    libopenh264-dev \
+                    freerdp${FREERDP_VERSION}-dev"
                 ;;
             xorgxrdp)
                 # min, plus what's needed to build xorgxrdp against

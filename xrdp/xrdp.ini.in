@@ -397,3 +397,27 @@ password=ask
 #channel.cliprdr=true
 #channel.rail=true
 #channel.xrdpvr=true
+
+; Generic RDP proxy using FreeRDP
+; To use this, build xrdp with configure option --enable-freerdp and
+; remove the '#-#' prefix from the lines below. Tailor the section to
+; specific hosts by specifying an ip and port and setting a suitable name.
+;
+; This can be used with no customisations in test environments, but
+; should always be locked down to specific hosts and/or ports in
+; production.
+; The certificate of the remote server is not verified yet.
+#-#[freerdp-any]
+#-#name=freerdp-any
+#-#lib=libxrdpfreerdp.@lib_extension@
+#-#ip=ask
+#-#port=ask3389
+#-#username=ask
+#-#password=ask
+#-#; Uncomment the following lines to enable PAM authentication for proxy
+#-#; connections.
+#-##pamusername=ask
+#-##pampassword=ask
+#-#; Uncomment this line to disable Network Level Authentication (NLA)
+#-#; when connecting to the remote server.
+#-##nla=false
