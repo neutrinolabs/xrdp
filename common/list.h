@@ -61,6 +61,12 @@ tintptr
 list_get_item(const struct list *self, int index);
 void
 list_clear(struct list *self);
+/**
+ * Finds the index of an item in a list
+ * @param self The list (may be NULL)
+ * @param item The item to search for
+ * @result Zero-based index of the item, or -1 if not found or self is NULL
+ */
 int
 list_index_of(struct list *self, tintptr item);
 void
