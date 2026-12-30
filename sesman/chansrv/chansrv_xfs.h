@@ -153,7 +153,8 @@ xfs_get(struct xfs_fs *xfs, fuse_ino_t inum);
  *
  * @param xfs  filesystem instance
  * @param inum Inumber to get path for
- * @return Full path (free after use)
+ * @return Full path (free after use), or NULL with errno set (ENOENT
+ *         for an inode which no longer has a path)
  */
 char *
 xfs_get_full_path(struct xfs_fs *xfs, fuse_ino_t inum);

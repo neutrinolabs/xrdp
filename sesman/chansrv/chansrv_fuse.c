@@ -2312,8 +2312,7 @@ static void xfuse_cb_open(fuse_req_t req, fuse_ino_t ino,
 
         if (!full_path || !fip)
         {
-            LOG_DEVEL(LOG_LEVEL_ERROR, "system out of memory");
-            fuse_reply_err(req, ENOMEM);
+            fuse_reply_err(req, full_path == NULL ? errno : ENOMEM);
             free(fip);
             free(full_path);
         }
@@ -2648,8 +2647,7 @@ static void xfuse_cb_setattr(fuse_req_t req, fuse_ino_t ino, struct stat *attr,
             char *full_path = xfs_get_full_path(g_xfs, ino);
             if (!full_path || !fip)
             {
-                LOG_DEVEL(LOG_LEVEL_ERROR, "system out of memory");
-                fuse_reply_err(req, ENOMEM);
+                fuse_reply_err(req, full_path == NULL ? errno : ENOMEM);
                 free(fip);
                 free(full_path);
             }
