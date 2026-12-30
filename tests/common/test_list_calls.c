@@ -205,6 +205,13 @@ START_TEST(test_list__list_erase_strings)
 }
 END_TEST
 
+START_TEST(test_list__index_of_null)
+{
+    ck_assert_int_eq(list_index_of(NULL, 0), -1);
+    ck_assert_int_eq(list_index_of(NULL, 0x12345678), -1);
+}
+END_TEST
+
 /******************************************************************************/
 Suite *
 make_suite_test_list(void)
@@ -223,6 +230,7 @@ make_suite_test_list(void)
     tcase_add_test(tc_simple, test_list__append_fragment);
     tcase_add_test(tc_simple, test_list__split_string_into_list);
     tcase_add_test(tc_simple, test_list__list_erase_strings);
+    tcase_add_test(tc_simple, test_list__index_of_null);
 
     return s;
 }

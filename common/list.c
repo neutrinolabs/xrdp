@@ -169,6 +169,11 @@ list_index_of(struct list *self, tbus item)
 {
     int i;
 
+    if (self == NULL)
+    {
+        return -1;
+    }
+
     for (i = 0; i < self->count; i++)
     {
         if (self->items[i] == item)
