@@ -2113,12 +2113,6 @@ devredir_proc_cid_rmdir_or_file_resp(IRP *irp, enum NTSTATUS IoStatus)
     xfuse_devredir_cb_rmdir_or_file((struct state_remove *)irp->fuse_info,
                                     IoStatus);
 
-    if (IoStatus != STATUS_SUCCESS)
-    {
-        devredir_irp_delete(irp);
-        return;
-    }
-
     irp->completion_type = CID_CLOSE;
     devredir_send_drive_close_request(RDPDR_CTYP_CORE,
                                       PAKID_CORE_DEVICE_IOREQUEST,
@@ -2190,12 +2184,6 @@ devredir_proc_cid_rename_file_resp(IRP *irp, enum NTSTATUS IoStatus)
 {
     xfuse_devredir_cb_rename_file((struct state_rename *)irp->fuse_info,
                                   IoStatus);
-
-    if (IoStatus != STATUS_SUCCESS)
-    {
-        devredir_irp_delete(irp);
-        return;
-    }
 
     irp->completion_type = CID_CLOSE;
     devredir_send_drive_close_request(RDPDR_CTYP_CORE,
@@ -2507,6 +2495,11 @@ devredir_proc_cid_statfs(IRP *irp,
     int            bytes;
     char size_info_struct[FILE_FS_FULL_SIZE_INFORMATION_SIZE] = {0};
 
+    if (IoStatus == STATUS_SUCCESS &&
+            !s_check_rem_and_log(s_in, 4, "Parsing [MS-RDPEFS] DR_CREATE_RSP"))
+    {
+        IoStatus = STATUS_INFO_LENGTH_MISMATCH;
+    }
     if (IoStatus != STATUS_SUCCESS)
     {
         struct statvfs fss = {0};
@@ -2520,6 +2513,7 @@ devredir_proc_cid_statfs(IRP *irp,
         return;
     }
 
+    xstream_rd_u32_le(s_in, irp->FileId);
     xstream_new(s, (int)(64 + sizeof(size_info_struct)));
 
     irp->completion_type = CID_STATFS_RESP;
@@ -2615,20 +2609,13 @@ devredir_proc_cid_statfs_resp(IRP *irp,
     xfuse_devredir_cb_statfs((struct state_statfs *)irp->fuse_info,
                              &fss, IoStatus);
 
-    if (IoStatus != STATUS_SUCCESS)
-    {
-        devredir_irp_delete(irp);
-    }
-    else
-    {
-        irp->completion_type = CID_CLOSE;
-        devredir_send_drive_close_request(RDPDR_CTYP_CORE,
-                                          PAKID_CORE_DEVICE_IOREQUEST,
-                                          irp->DeviceId,
-                                          irp->FileId,
-                                          irp->CompletionId,
-                                          IRP_MJ_CLOSE, IRP_MN_NONE, 32);
-    }
+    irp->completion_type = CID_CLOSE;
+    devredir_send_drive_close_request(RDPDR_CTYP_CORE,
+                                      PAKID_CORE_DEVICE_IOREQUEST,
+                                      irp->DeviceId,
+                                      irp->FileId,
+                                      irp->CompletionId,
+                                      IRP_MJ_CLOSE, IRP_MN_NONE, 32);
 }
 
 /*
