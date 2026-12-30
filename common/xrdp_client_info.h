@@ -158,7 +158,7 @@ struct xrdp_client_info
     int rdp_autologin;
     int crypt_level; /* 1, 2, 3 = low, medium, high */
     int channels_allowed; /* 0 = no channels 1 = channels */
-    int sound_code; /* 1 = leave sound at server */
+    int sound_code; /* 1 = leave sound at server 2 = no sound */
     int is_mce;
     int rdp5_performanceflags;
     int brush_cache_code; /* 0 = no cache 1 = 8x8 standard cache
