@@ -443,6 +443,14 @@ xrdp_mm_trans_send_channel_setup(struct xrdp_mm *self, struct trans *trans)
         if (libxrdp_query_channel(self->wm->session, chan_id, chan_name,
                                   &chan_flags) == 0)
         {
+            /* Some clients open the sound channel even if they want no
+             * sound. chansrv also needs it for the microphone, so
+             * sound_code is only 2 if that is not wanted either. */
+            if (self->wm->client_info->sound_code == 2 &&
+                    g_strcasecmp(chan_name, RDPSND_SVC_CHANNEL_NAME) == 0)
+            {
+                continue;
+            }
             out_uint8a(s, chan_name, CHANNEL_NAME_LEN + 1);
             out_uint16_le(s, chan_id);
             out_uint16_le(s, chan_flags);

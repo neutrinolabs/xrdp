@@ -462,6 +462,14 @@ xrdp_sec_process_logon_info(struct xrdp_sec *self, struct stream *s)
             "Client requested that audio on the server be played on the server.");
     }
 
+    /* This can be set together with INFO_REMOTECONSOLEAUDIO */
+    if ((flags & INFO_NOAUDIOPLAYBACK) && !(flags & INFO_AUDIOCAPTURE))
+    {
+        self->rdp_layer->client_info.sound_code = 2;
+        LOG_DEVEL(LOG_LEVEL_DEBUG, "[MS-RDPBCGR] TS_INFO_PACKET flag INFO_NOAUDIOPLAYBACK found");
+        LOG(LOG_LEVEL_DEBUG, "Client requested no audio.");
+    }
+
     if (flags & INFO_RAIL)
     {
         self->rdp_layer->client_info.rail_enable = 1;

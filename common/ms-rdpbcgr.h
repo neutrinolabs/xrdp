@@ -162,6 +162,8 @@
 #define INFO_ENABLEWINDOWSKEY          0x00000100
 #define INFO_REMOTECONSOLEAUDIO        0x00002000
 #define INFO_RAIL                      0x00008000
+#define INFO_NOAUDIOPLAYBACK           0x00080000
+#define INFO_AUDIOCAPTURE              0x00200000
 /* Windows always sends at least 0x33 */
 #define INFO_LOGON_NORMAL              (INFO_MOUSE | INFO_DISABLECTRLALTDEL | INFO_UNICODE | INFO_MAXIMIZESHELL)
 
