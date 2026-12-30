@@ -541,8 +541,11 @@ xfs_get_full_path(struct xfs_fs *xfs, fuse_ino_t inum)
     char *result = NULL;
     XFS_INODE_ALL *xino =  NULL;
 
-    if (inum < xfs->inode_count &&
-            ((xino = xfs->inode_table[inum]) != NULL))
+    if (inum >= xfs->inode_count || (xino = xfs->inode_table[inum]) == NULL)
+    {
+        errno = ENOENT;
+    }
+    else
     {
         if (xino->pub.inum == FUSE_ROOT_ID)
         {
@@ -558,6 +561,12 @@ xfs_get_full_path(struct xfs_fs *xfs, fuse_ino_t inum)
             XFS_INODE_ALL *p;
             for (p = xino ; p && p->pub.inum != FUSE_ROOT_ID ; p = p->parent)
             {
+                /* This internal directory is not a redirected drive. */
+                if (p->pub.inum == DELETE_PENDING_ID)
+                {
+                    errno = ENOENT;
+                    return NULL;
+                }
                 len += strlen(p->pub.name);
                 ++len; /* Allow for '/' prefix */
             }

@@ -275,6 +275,7 @@ struct state_open
     fuse_req_t        req;        /* Original FUSE request from lookup  */
     struct fuse_file_info fi;     /* File info struct passed to open    */
     fuse_ino_t        inum;       /* inum of file to open               */
+    tui32             generation; /* inum may be reused before the reply */
 };
 
 
@@ -1519,6 +1520,18 @@ void xfuse_devredir_cb_open_file(struct state_open *fip,
             /* update open count */
             xfs_increment_file_open_count(g_xfs, fip->inum);
 
+            /* A successful write-open with O_TRUNC already emptied the
+             * remote file. The next append must not use the old size. */
+            if ((fip->fi.flags & O_TRUNC) &&
+                    (fip->fi.flags & O_ACCMODE) != O_RDONLY)
+            {
+                XFS_INODE *xinode = xfs_get(g_xfs, fip->inum);
+                if (xinode != NULL && xinode->generation == fip->generation)
+                {
+                    xinode->size = 0;
+                }
+            }
+
             fuse_reply_open(fip->req, &fip->fi);
         }
     }
@@ -2299,8 +2312,7 @@ static void xfuse_cb_open(fuse_req_t req, fuse_ino_t ino,
 
         if (!full_path || !fip)
         {
-            LOG_DEVEL(LOG_LEVEL_ERROR, "system out of memory");
-            fuse_reply_err(req, ENOMEM);
+            fuse_reply_err(req, full_path == NULL ? errno : ENOMEM);
             free(fip);
             free(full_path);
         }
@@ -2311,6 +2323,7 @@ static void xfuse_cb_open(fuse_req_t req, fuse_ino_t ino,
             fip->req = req;
             fip->fi = *fi;
             fip->inum = ino;
+            fip->generation = xinode->generation;
 
             if (g_cfg->fuse_direct_io)
             {
@@ -2634,8 +2647,7 @@ static void xfuse_cb_setattr(fuse_req_t req, fuse_ino_t ino, struct stat *attr,
             char *full_path = xfs_get_full_path(g_xfs, ino);
             if (!full_path || !fip)
             {
-                LOG_DEVEL(LOG_LEVEL_ERROR, "system out of memory");
-                fuse_reply_err(req, ENOMEM);
+                fuse_reply_err(req, full_path == NULL ? errno : ENOMEM);
                 free(fip);
                 free(full_path);
             }
