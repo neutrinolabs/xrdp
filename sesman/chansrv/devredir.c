@@ -2363,12 +2363,15 @@ devredir_proc_cid_open(IRP *irp,
                 break;
 
             case E_OPEN_CHECK_EOF:
-                /* Returned length what we expected? */
-                if (response_longword != FILE_END_OF_FILE_INFORMATION_SIZE)
+                /* The Android RDP client can report success with length 0
+                 * instead of echoing the size of FileEndOfFileInformation. */
+                if (response_longword != 0 &&
+                        response_longword != FILE_END_OF_FILE_INFORMATION_SIZE)
                 {
-                    LOG_DEVEL(LOG_LEVEL_ERROR, "Expected FILE_BASIC_INFORMATION length"
+                    LOG_DEVEL(LOG_LEVEL_ERROR,
+                              "Expected FILE_END_OF_FILE_INFORMATION length "
                               "%d, got len=%d",
-                              FILE_BASIC_INFORMATION_SIZE, response_longword);
+                              FILE_END_OF_FILE_INFORMATION_SIZE, response_longword);
                     IoStatus = STATUS_INFO_LENGTH_MISMATCH;
                 }
                 break;
@@ -2794,11 +2797,12 @@ devredir_proc_cid_setattr(IRP *irp,
 
             case E_SETATTR_CHECK_EOF:
                 /* DR_DRIVE_SET_INFORMATION_RSP ([MS-RDPEFS] 2.2.3.4.9 */
-                /* Returned length what we expected? */
-                if (response_longword != FILE_END_OF_FILE_INFORMATION_SIZE)
+                /* Accept the same replies as E_OPEN_CHECK_EOF. */
+                if (response_longword != 0 &&
+                        response_longword != FILE_END_OF_FILE_INFORMATION_SIZE)
                 {
                     LOG_DEVEL(LOG_LEVEL_ERROR,
-                              "Expected FILE_END_OF_FILE_INFORMATION length"
+                              "Expected FILE_END_OF_FILE_INFORMATION length "
                               "%d, got len=%d",
                               FILE_END_OF_FILE_INFORMATION_SIZE,
                               response_longword);
