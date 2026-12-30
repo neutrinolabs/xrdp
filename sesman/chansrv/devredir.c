@@ -1345,7 +1345,7 @@ devredir_proc_query_dir_response(IRP *irp,
             LOG_DEVEL(LOG_LEVEL_DEBUG, "FileName:          %s", filename);
 
             fattr.mode = WindowsToLinuxFilePerm(FileAttributes);
-            fattr.size = (size_t) EndOfFile;
+            fattr.size = EndOfFile;
             fattr.atime = WINDOWS_TO_LINUX_TIME(LastAccessTime);
             fattr.mtime = WINDOWS_TO_LINUX_TIME(LastWriteTime);
 
