@@ -1345,14 +1345,14 @@ devredir_proc_query_dir_response(IRP *irp,
             LOG_DEVEL(LOG_LEVEL_DEBUG, "FileName:          %s", filename);
 
             fattr.mode = WindowsToLinuxFilePerm(FileAttributes);
-            fattr.size = (size_t) EndOfFile;
+            fattr.size = EndOfFile;
             fattr.atime = WINDOWS_TO_LINUX_TIME(LastAccessTime);
             fattr.mtime = WINDOWS_TO_LINUX_TIME(LastWriteTime);
 
             /* add this entry to xrdp file system */
             xfuse_devredir_cb_enum_dir_add_entry(
                 (struct state_dirscan *) irp->fuse_info,
-                filename, &fattr);
+                filename, &fattr, (FileAttributes & W_FILE_ATTRIBUTE_REPARSE_POINT) != 0);
 
             /* From [MS-FSCC]
              * {NextEntryOffset} MUST be zero if no other entries follow

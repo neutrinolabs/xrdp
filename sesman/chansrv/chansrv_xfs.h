@@ -56,6 +56,11 @@ typedef struct xfs_inode
     time_t          ctime;             /* Time of last status change.       */
     char            *name;             /* Short name (dynamically allocated) */
     tui32           generation;        /* Changes if inode is reused        */
+    tui64           scan_id;           /* Directory scan confirming metadata */
+    tui64           open_scan;         /* Active listing of this directory  */
+    unsigned int    scan_done_ms;      /* When the directory scan finished  */
+    pid_t           scan_pid;          /* Thread that received this name    */
+    char            listed;            /* Last lookup used scan data        */
     char            is_redirected;     /* file is on redirected device      */
     tui32           device_id;         /* device ID of redirected device    */
     int             lindex;            /* used in clipboard operations      */

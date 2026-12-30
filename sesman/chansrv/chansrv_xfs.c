@@ -880,6 +880,7 @@ xfs_move_entry(struct xfs_fs *xfs, fuse_ino_t inum,
     {
         xino = xfs->inode_table[inum];
         parent = xfs->inode_table[new_parent_inum];
+        xino->pub.scan_id = 0;
 
         if (xino->parent != parent)
         {
