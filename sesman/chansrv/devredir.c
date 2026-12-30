@@ -2424,7 +2424,7 @@ devredir_proc_cid_lookup(IRP *irp,
                 {
                     LOG_DEVEL(LOG_LEVEL_ERROR,
                               "FileId missing from DR_CREATE_RSP");
-                    IoStatus = STATUS_INFO_LENGTH_MISMATCH;
+                    lookup_done(irp, STATUS_INFO_LENGTH_MISMATCH);
                 }
                 else
                 {
