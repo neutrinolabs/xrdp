@@ -67,6 +67,8 @@ int g_rail_up = 0;
 static int g_rail_running = 1;
 /* list of valid rail windows */
 static struct list *g_window_list = 0;
+/* client asked for a window restore before rail_startup() was called */
+static int g_restore_pending = 0;
 
 static int g_got_focus = 0;
 static int g_focus_counter = 0;
@@ -166,6 +168,7 @@ static int rail_create_window(Window window_id, Window owner_id);
 static int rail_win_set_state(Window win, unsigned long state);
 static int rail_show_window(Window window_id, int show_state);
 static int rail_win_send_text(Window win);
+static int rail_restore_windows(void);
 
 /*****************************************************************************/
 static int
@@ -292,10 +295,10 @@ rail_send_init(void)
     out_uint16_le(s, 0);        /* size, set later */
     out_uint32_le(s, 1);        /* build number */
     s_mark_end(s);
-    bytes = (int)((s->end - s->data) - 4);
+    /* [MS-RDPERP] 2.2.2.1 orderLength includes the header */
+    bytes = (int)(s->end - s->data);
     size_ptr[0] = bytes;
     size_ptr[1] = bytes >> 8;
-    bytes = (int)(s->end - s->data);
     send_channel_data(g_rail_chan_id, s->data, bytes);
     free_stream(s);
     return 0;
@@ -339,7 +342,20 @@ int
 rail_init(void)
 {
     LOG_DEVEL(LOG_LEVEL_DEBUG, "chansrv::rail_init:");
-    xcommon_init();
+    if (xcommon_init() != 0)
+    {
+        /* RAIL can't work without a display. Ignore the channel */
+        g_rail_chan_id = -1;
+        return 1;
+    }
+
+    list_delete(g_window_list);
+    g_window_list = list_create();
+    g_restore_pending = 0;
+
+    /* [MS-RDPERP] 3.1.5.1 The handshake must be the first PDU sent. The
+     * client may wait for it before sending TS_RAIL_ORDER_EXEC */
+    rail_send_init();
 
     return 0;
 }
@@ -348,10 +364,10 @@ rail_init(void)
 int
 rail_deinit(void)
 {
+    list_delete(g_window_list);
+    g_window_list = 0;
     if (g_rail_up)
     {
-        list_delete(g_window_list);
-        g_window_list = 0;
         /* no longer window manager */
         XSelectInput(g_display, g_root_window, 0);
         g_rail_up = 0;
@@ -374,9 +390,6 @@ rail_startup(void)
             "is running");
     }
 
-    list_delete(g_window_list);
-    g_window_list = list_create();
-    rail_send_init();
     g_rail_up = 1;
     g_rwd_atom = XInternAtom(g_display, "XRDP_RAIL_WINDOW_DATA", 0);
 
@@ -487,7 +500,15 @@ rail_process_exec(struct stream *s, int size)
                 "Arguments [%s]", flags, ExeOrFileLength, WorkingDirLength,
                 ArgumentsLen, ExeOrFile, WorkingDir, Arguments);
 
-            rail_startup();
+            if (!g_rail_up)
+            {
+                rail_startup();
+                if (g_restore_pending)
+                {
+                    g_restore_pending = 0;
+                    rail_restore_windows();
+                }
+            }
 
             LOG_DEVEL(LOG_LEVEL_DEBUG, "rail_process_exec: pre");
             /* ask main thread to fork */
@@ -715,8 +736,16 @@ rail_process_system_param(struct stream *s, int size)
      */
     if (system_param == 0x0000002F) /*SPI_SET_WORK_AREA*/
     {
-        LOG_DEVEL(LOG_LEVEL_DEBUG, "  restore rail windows");
-        rail_restore_windows();
+        if (g_rail_up)
+        {
+            LOG_DEVEL(LOG_LEVEL_DEBUG, "  restore rail windows");
+            rail_restore_windows();
+        }
+        else
+        {
+            /* Not the window manager until TS_RAIL_ORDER_EXEC arrives */
+            g_restore_pending = 1;
+        }
     }
     return 0;
 }
