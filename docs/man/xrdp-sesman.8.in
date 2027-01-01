@@ -49,10 +49,13 @@ Specify a path to a different \fIsesman.ini\fR file. This option is intended
 to be used primarily for testing or for unusual configurations.
 .P
 .RS
-If you use this option, be aware that you will have to have a
-\fB@sysconfdir@/@sysconfsubdir@/sesman.ini\fR in place too, as a few elements of
-the system (notably \fBxrdp(8)\fR and \fBxrdp\-chansrv(8)\fR) will want
-to read it.
+Relative paths for \fBDefaultWindowManager\fR and \fBReconnectScript\fR
+are resolved in the directory containing this file. Use a trusted directory.
+The same file is passed to \fBxrdp\-chansrv\fR(8).
+.PP
+\fBxrdp\fR(8) looks up \fIsesman.ini\fR alongside its own \fIxrdp.ini\fR
+to locate the session manager socket. If using a different filename or
+directory, provide a link named \fIsesman.ini\fR there.
 .RE
 .SH "SIGNALS"
 .TP
@@ -89,7 +92,7 @@ encoded on the CPU.
 .br
 @bindir@/xrdp\-sesrun
 .br
-@sysconfdir@/sysconfsubdir@/sesman.ini
+@sysconfdir@/@sysconfsubdir@/sesman.ini
 .br
 @localstatedir@/log/xrdp\-sesman.log
 .br

@@ -6,9 +6,9 @@
 EnableUserWindowManager=true
 ; Give in relative path to user's home directory
 UserWindowManager=startwm.sh
-; Give in full path or relative path to @sesmansysconfdir@
+; Absolute path or a path relative to the directory containing sesman.ini
 DefaultWindowManager=startwm.sh
-; Give in full path or relative path to @sesmansysconfdir@
+; Absolute path or a path relative to the directory containing sesman.ini
 ReconnectScript=reconnectwm.sh
 ; Set this to 'yes' if you wish to reconnect script to be run on
 ; the first connection to a session. Normally the script is

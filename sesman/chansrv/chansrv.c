@@ -2180,10 +2180,21 @@ main(int argc, char **argv)
         return 1;
     }
 
-    /*
-     * The user is unable at present to override the sysadmin-provided
-     * sesman.ini location */
-    config_path = XRDP_CFG_PATH "/sesman.ini";
+    if (argc == 1)
+    {
+        config_path = XRDP_CFG_PATH "/sesman.ini";
+    }
+    else if (argc == 3 && (g_strcmp(argv[1], "--config") == 0 ||
+                           g_strcmp(argv[1], "-c") == 0))
+    {
+        config_path = argv[2];
+    }
+    else
+    {
+        g_writeln("Usage: xrdp-chansrv [--config /path/to/sesman.ini]");
+        main_cleanup();
+        return 1;
+    }
     if ((g_cfg = config_read(0, config_path)) == NULL)
     {
         main_cleanup();
