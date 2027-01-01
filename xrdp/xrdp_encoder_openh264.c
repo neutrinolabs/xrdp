@@ -75,8 +75,16 @@ xrdp_encoder_openh264_create(void)
     struct xrdp_tconfig_gfx gfxconfig;
 
     LOG_DEVEL(LOG_LEVEL_TRACE, "xrdp_encoder_openh264_create:");
+    memset(&gfxconfig, 0, sizeof(gfxconfig));
+    if (tconfig_load_gfx(GFX_CONF, &gfxconfig) != 0)
+    {
+        return NULL;
+    }
     og = g_new0(struct openh264_global, 1);
-    tconfig_load_gfx(GFX_CONF, &gfxconfig);
+    if (og == NULL)
+    {
+        return NULL;
+    }
     memcpy(&og->openh264_param, &gfxconfig.openh264_param,
            sizeof(struct xrdp_tconfig_gfx_openh264_param) *
            NUM_CONNECTION_TYPES);
@@ -210,7 +218,15 @@ xrdp_encoder_openh264_encode(void *handle, int session, int left, int top,
                 LOG(LOG_LEVEL_INFO, "xrdp_encoder_openh264_encode: "
                     "InitializeExt rv %d", status);
             }
-            oe->yuvdata = g_new(char, (width + 16) * (height + 16) * 2);
+            if (status != 0)
+            {
+                LOG(LOG_LEVEL_ERROR, "OpenH264 encoder setup failed: %d", status);
+                WelsDestroySVCEncoder(oe->openh264_enc_han);
+                oe->openh264_enc_han = NULL;
+                return 1;
+            }
+            /* A retry may begin with a partial update. */
+            oe->yuvdata = g_new0(char, (width + 16) * (height + 16) * 2);
             if (oe->yuvdata == NULL)
             {
                 WelsDestroySVCEncoder(oe->openh264_enc_han);
