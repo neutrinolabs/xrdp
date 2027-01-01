@@ -35,6 +35,27 @@ static int
 file_read_ini_line(struct stream *s, char *text, int text_bytes);
 
 /*****************************************************************************/
+int
+file_config_path(char *dest, unsigned int size,
+                 const char *ini, const char *name)
+{
+    const char *slash = name[0] == '/' ? NULL : g_strrchr(ini, '/');
+    int prefix = (slash == NULL) ? 0 : (int)(slash - ini + 1);
+    int len = g_snprintf(dest, size, "%.*s%s", prefix, ini, name);
+
+    if (len < 0 || (unsigned int)len >= size)
+    {
+        if (size > 0)
+        {
+            dest[0] = '\0';
+        }
+        return 1;
+    }
+
+    return 0;
+}
+
+/*****************************************************************************/
 /* look up for a section name within str (i.e. pattern [section_name])
  * if a section name is found, this function return 1 and copy the section
  * inplace of str. */
