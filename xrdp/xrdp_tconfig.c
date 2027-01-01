@@ -184,6 +184,17 @@ tconfig_load_gfx_openh264_ct(toml_table_t *tfile, const int connection_type,
         param[connection_type].MaxFrameRate = 0;
     }
 
+    /* Preserve the library defaults unless explicitly enabled. */
+    datum = toml_bool_in(oh264_ct, "FastUhd");
+    if (datum.ok)
+    {
+        param[connection_type].FastUhd = datum.u.b;
+    }
+    else if (connection_type == 0)
+    {
+        param[connection_type].FastUhd = 0;
+    }
+
     return 0;
 }
 
@@ -537,6 +548,7 @@ tconfig_load_gfx(const char *filename, struct xrdp_tconfig_gfx *config)
     config->codec.codec_count = 1;
     config->codec.codecs[0] = XTC_RFX;
     memset(config->x264_param, 0, sizeof(config->x264_param));
+    memset(config->openh264_param, 0, sizeof(config->openh264_param));
 
     if ((fp = fopen(filename, "r")) == NULL)
     {

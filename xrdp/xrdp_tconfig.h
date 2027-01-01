@@ -51,6 +51,7 @@ struct xrdp_tconfig_gfx_openh264_param
     int TargetBitrate;
     int MaxBitrate;
     float MaxFrameRate;
+    bool_t FastUhd;
 };
 
 enum xrdp_tconfig_codecs

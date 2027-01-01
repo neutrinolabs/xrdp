@@ -3,6 +3,7 @@
 #endif
 
 #include "xrdp_tconfig.h"
+#include "ms-rdpbcgr.h"
 #include "test_xrdp.h"
 #include "xrdp.h"
 
@@ -66,6 +67,9 @@ START_TEST(test_tconfig_gfx_oh264_load_basic)
     ck_assert_int_eq(gfxconfig.openh264_param[0].TargetBitrate, 20000000);
     ck_assert_int_eq(gfxconfig.openh264_param[0].MaxBitrate, 0);
     ck_assert_float_eq(gfxconfig.openh264_param[0].MaxFrameRate, 60.0);
+    ck_assert_int_eq(gfxconfig.openh264_param[0].FastUhd, 0);
+    ck_assert_int_eq(gfxconfig.openh264_param[CONNECTION_TYPE_LAN].FastUhd, 1);
+    ck_assert_int_eq(gfxconfig.openh264_param[CONNECTION_TYPE_WAN].FastUhd, 0);
 }
 END_TEST
 
@@ -133,7 +137,9 @@ START_TEST(test_tconfig_gfx_missing_file)
     struct xrdp_tconfig_gfx gfxconfig;
 
     /* Check RFX config is returned if the file doesn't exist */
+    gfxconfig.openh264_param[CONNECTION_TYPE_LAN].FastUhd = 1;
     tconfig_load_gfx(GFXCONF_STUBDIR "/no_such_file.toml", &gfxconfig);
+    ck_assert_int_eq(gfxconfig.openh264_param[CONNECTION_TYPE_LAN].FastUhd, 0);
     ck_assert_int_eq(gfxconfig.codec.codec_count, 1);
     ck_assert_int_eq(gfxconfig.codec.codecs[0], XTC_RFX);
 }

@@ -24,6 +24,7 @@
 #endif
 
 #include <stdlib.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <string.h>
 #include <inttypes.h>
@@ -205,6 +206,28 @@ xrdp_encoder_openh264_encode(void *handle, int session, int left, int top,
                 slc->iVideoHeight = encParamExt.iPicHeight;
                 slc->iSpatialBitrate = encParamExt.iTargetBitrate;
                 slc->iMaxSpatialBitrate = encParamExt.iMaxBitrate;
+
+                /* One UHD LAN stream. Bound the worker count by the online
+                 * CPUs and leave smaller images at the library defaults. */
+                if (og->openh264_param[ct].FastUhd &&
+                        width == 3840 && height == 2160 &&
+                        (connection_type == CONNECTION_TYPE_LAN ||
+                         connection_type == CONNECTION_TYPE_AUTODETECT))
+                {
+                    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+
+                    if (cpus >= 2)
+                    {
+                        int threads = cpus >= 8 ? 8 : cpus >= 4 ? 4 : 2;
+
+                        encParamExt.iMultipleThreadIdc = threads;
+                        slc->sSliceArgument.uiSliceMode = SM_FIXEDSLCNUM_SLICE;
+                        slc->sSliceArgument.uiSliceNum = threads;
+                        encParamExt.iComplexityMode = LOW_COMPLEXITY;
+                        encParamExt.bEnableBackgroundDetection = 0;
+                        encParamExt.bEnableSceneChangeDetect = 0;
+                    }
+                }
                 status = ENC_INITIALIZE_EXT(
                              oe->openh264_enc_han, &encParamExt);
                 LOG(LOG_LEVEL_INFO, "xrdp_encoder_openh264_encode: "
