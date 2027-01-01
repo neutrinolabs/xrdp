@@ -4,11 +4,15 @@
 
 .SH "SYNTAX"
 .B xrdp\-chansrv
+[\-\-config /path/to/sesman.ini]
 
 .SH "DESCRIPTION"
 \fBxrdp\-chansrv\fR is the \fBxrdp\fR(8) channel server, which manages the Remote Desktop Protocol (RDP) sub-channels.
 .PP
 This program is only forked internally by \fBxrdp\-sesman\fP(8).
+It uses the session manager's configuration file, specified by
+\fB\-c\fP or \fB\-\-config\fP. With no arguments the default is
+\fI@sysconfdir@/@sysconfsubdir@/sesman.ini\fP.
 .PP
 Currently \fBxrdp\-chansrv\fP knows about the following channels:
 .RS 8

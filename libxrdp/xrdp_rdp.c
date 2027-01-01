@@ -39,6 +39,36 @@
 #define FASTPATH_FRAG_SIZE (16 * 1024 - 128)
 
 /*****************************************************************************/
+/* Relative TLS filenames have always selected the default name. */
+static void
+read_tls_path(char *dest, unsigned int size, const char *ini,
+              const char *value, const char *default_name)
+{
+    const char *name = (value[0] == '/') ? value : default_name;
+
+    if (file_config_path(dest, size, ini, name) != 0)
+    {
+        LOG(LOG_LEVEL_ERROR, "Path to %s is too long", name);
+        return;
+    }
+    if (value[0] == '\0')
+    {
+        LOG(LOG_LEVEL_INFO, "Using default X.509 file: %s", dest);
+    }
+    else if (value[0] != '/')
+    {
+        LOG(LOG_LEVEL_WARNING, "X.509 file should use an absolute path, "
+            "using default instead: %s", dest);
+    }
+
+    if (!g_file_readable(dest))
+    {
+        LOG(LOG_LEVEL_ERROR, "Cannot read X.509 file %s: %s",
+            dest, g_get_strerror());
+    }
+}
+
+/*****************************************************************************/
 static int
 xrdp_rdp_read_config(const char *xrdp_ini, struct xrdp_client_info *client_info)
 {
@@ -218,65 +248,15 @@ xrdp_rdp_read_config(const char *xrdp_ini, struct xrdp_client_info *client_info)
         }
         else if (g_strcasecmp(item, "certificate") == 0)
         {
-            g_memset(client_info->certificate, 0, sizeof(char) * 1024);
-            if (g_strlen(value) == 0)
-            {
-                /* default certificate path */
-                g_snprintf(client_info->certificate, 1023, "%s/cert.pem", XRDP_CFG_PATH);
-                LOG(LOG_LEVEL_INFO,
-                    "Using default X.509 certificate: %s",
-                    client_info->certificate);
-
-            }
-            else if (value[0] != '/')
-            {
-                /* default certificate path */
-                g_snprintf(client_info->certificate, 1023, "%s/cert.pem", XRDP_CFG_PATH);
-                LOG(LOG_LEVEL_WARNING,
-                    "X.509 certificate should use absolute path, using "
-                    "default instead: %s", client_info->certificate);
-            }
-            else
-            {
-                /* use user defined certificate */
-                g_strncpy(client_info->certificate, value, 1023);
-            }
-
-            if (!g_file_readable(client_info->certificate))
-            {
-                LOG(LOG_LEVEL_ERROR, "Cannot read certificate file %s: %s",
-                    client_info->certificate, g_get_strerror());
-            }
+            read_tls_path(client_info->certificate,
+                          sizeof(client_info->certificate),
+                          xrdp_ini, value, "cert.pem");
         }
         else if (g_strcasecmp(item, "key_file") == 0)
         {
-            g_memset(client_info->key_file, 0, sizeof(char) * 1024);
-            if (g_strlen(value) == 0)
-            {
-                /* default key_file path */
-                g_snprintf(client_info->key_file, 1023, "%s/key.pem", XRDP_CFG_PATH);
-                LOG(LOG_LEVEL_INFO, "Using default X.509 key file: %s",
-                    client_info->key_file);
-            }
-            else if (value[0] != '/')
-            {
-                /* default key_file path */
-                g_snprintf(client_info->key_file, 1023, "%s/key.pem", XRDP_CFG_PATH);
-                LOG(LOG_LEVEL_WARNING,
-                    "X.509 key file should use absolute path, using "
-                    "default instead: %s", client_info->key_file);
-            }
-            else
-            {
-                /* use user defined key_file */
-                g_strncpy(client_info->key_file, value, 1023);
-            }
-
-            if (!g_file_readable(client_info->key_file))
-            {
-                LOG(LOG_LEVEL_ERROR, "Cannot read private key file %s: %s",
-                    client_info->key_file, g_get_strerror());
-            }
+            read_tls_path(client_info->key_file,
+                          sizeof(client_info->key_file),
+                          xrdp_ini, value, "key.pem");
         }
         else if (g_strcasecmp(item, "tls_pms_log_file") == 0)
         {

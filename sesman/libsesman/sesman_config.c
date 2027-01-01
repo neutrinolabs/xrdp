@@ -28,6 +28,9 @@
 #include <config_ac.h>
 #endif
 
+#include <limits.h>
+#include <unistd.h>
+
 #include "arch.h"
 #include "sesman_config.h"
 #include "sesman_clip_restrict.h"
@@ -165,6 +168,51 @@ config_output_policy_string(unsigned int value,
     return rv;
 }
 
+/*****************************************************************************/
+/* Resolve the path before sesexec changes to the user's home directory.
+ * Don't use realpath(): a symlinked INI still belongs to this instance. */
+static char *
+absolute_ini_path(const char *ini)
+{
+    char cwd[PATH_MAX];
+
+    if (ini[0] == '/')
+    {
+        return g_strdup(ini);
+    }
+    if (getcwd(cwd, sizeof(cwd)) == NULL)
+    {
+        return NULL;
+    }
+
+    int length = g_strlen(cwd) + g_strlen(ini) + 2;
+    char *result = g_new(char, length);
+    if (result != NULL)
+    {
+        g_snprintf(result, length, "%s/%s", cwd, ini);
+    }
+    return result;
+}
+
+/*****************************************************************************/
+static int
+resolve_script(const char *ini, char **script, const char *default_name)
+{
+    const char *name = (*script == NULL || (*script)[0] == '\0') ?
+                       default_name : *script;
+    int length = g_strlen(ini) + g_strlen(name) + 1;
+    char *path = g_new(char, length);
+
+    if (path == NULL || file_config_path(path, length, ini, name) != 0)
+    {
+        g_free(path);
+        return 1;
+    }
+    g_free(*script);
+    *script = path;
+    return 0;
+}
+
 /***************************************************************************//**
  *
  * @brief Reads sesman [global] configuration section
@@ -253,43 +301,8 @@ config_read_globals(int file, struct config_sesman *cf, struct list *param_n,
         cf->enable_user_wm = 0;
     }
 
-    if (cf->default_wm == 0 || cf->default_wm[0] == '\0')
-    {
-        g_free(cf->default_wm);
-        cf->default_wm = g_strdup("startwm.sh");
-    }
-    /* if default_wm doesn't begin with '/', it's a relative path to
-     * XRDP_CFG_PATH */
-    if (cf->default_wm[0] != '/')
-    {
-        /* sizeof operator returns string length including null terminator  */
-        int length = (sizeof(XRDP_CFG_PATH) +
-                      g_strlen(cf->default_wm) + 1); /* '/' */
-        char *buf = (char *)g_malloc(length, 0);
-        g_sprintf(buf, "%s/%s", XRDP_CFG_PATH, cf->default_wm);
-        g_free(cf->default_wm);
-        cf->default_wm = buf;
-    }
-
-    if (cf->reconnect_sh == 0 || cf->reconnect_sh[0] == '\0')
-    {
-        g_free(cf->reconnect_sh);
-        cf->reconnect_sh = g_strdup("reconnectwm.sh");
-    }
-    /* if reconnect_sh doesn't begin with '/', it's a relative path to
-     * XRDP_CFG_PATH */
-    if (cf->reconnect_sh[0] != '/')
-    {
-        /* sizeof operator returns string length including null terminator  */
-        int length = (sizeof(XRDP_CFG_PATH) +
-                      g_strlen(cf->reconnect_sh) + 1); /* '/' */
-        char *buf = (char *)g_malloc(length, 0);
-        g_sprintf(buf, "%s/%s", XRDP_CFG_PATH, cf->reconnect_sh);
-        g_free(cf->reconnect_sh);
-        cf->reconnect_sh = buf;
-    }
-
-    return 0;
+    return resolve_script(cf->sesman_ini, &cf->default_wm, "startwm.sh") ||
+           resolve_script(cf->sesman_ini, &cf->reconnect_sh, "reconnectwm.sh");
 }
 
 /***************************************************************************//**
@@ -620,7 +633,7 @@ config_read(const char *sesman_ini)
 
     if ((cfg = g_new0(struct config_sesman, 1)) != NULL)
     {
-        if ((cfg->sesman_ini = g_strdup(sesman_ini)) != NULL)
+        if ((cfg->sesman_ini = absolute_ini_path(sesman_ini)) != NULL)
         {
             int fd;
             if ((fd = g_file_open_ro(cfg->sesman_ini)) != -1)
@@ -635,10 +648,8 @@ config_read(const char *sesman_ini)
                 param_n->auto_free = 1;
                 param_v = list_create();
                 param_v->auto_free = 1;
-                all_ok = 1;
-
                 /* read global config */
-                config_read_globals(fd, cfg, param_n, param_v);
+                all_ok = (config_read_globals(fd, cfg, param_n, param_v) == 0);
 
                 /* read Xvnc/Xorg parameter list */
                 config_read_vnc_params(fd, cfg, param_n, param_v);

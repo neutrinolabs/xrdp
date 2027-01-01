@@ -30,7 +30,6 @@
 
 /* The number of connection types in MS-RDPBCGR 2.2.1.3.2 */
 #define NUM_CONNECTION_TYPES 7
-#define GFX_CONF XRDP_CFG_PATH "/gfx.toml"
 
 /* nc stands for new config */
 struct xrdp_tconfig_gfx_x264_param

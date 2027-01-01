@@ -52,6 +52,14 @@ The default is not to do this.
 \fB\-c\fR, \fB\-\-config\fR
 Specify a path to a different \fIxrdp.ini\fR file. This option is intended
 to be used primarily for testing or for unusual configurations.
+.PP
+.RS
+The directory containing this file is also used to look up
+\fIrsakeys.ini\fR, \fIgfx.toml\fR, \fIxrdp_keyboard.toml\fR, keymaps,
+\fIsesman.ini\fR and the default TLS certificate and key. If the file is a
+symbolic link, the directory containing the link is used. Place these files
+in a trusted directory. Use symbolic links to share files between instances.
+.RE
 
 
 .SH "FILES"

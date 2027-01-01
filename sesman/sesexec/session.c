@@ -202,7 +202,9 @@ start_chansrv(const struct login_info *login_info,
     if (chansrv_params != NULL)
     {
         chansrv_params->auto_free = 1;
-        if (!list_add_strdup(chansrv_params, exe_path))
+        if (!list_add_strdup_multi(chansrv_params, exe_path,
+                                   "--config", g_cfg->sesman_ini,
+                                   LIST_ADD_STRDUP_TERM))
         {
             list_delete(chansrv_params);
             chansrv_params = NULL;

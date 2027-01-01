@@ -13,8 +13,10 @@
     do { _flags &= ~(_mask); _flags |= (_bits) & (_mask); } while (0)
 
 struct xrdp_enc_data;
+struct xrdp_tconfig_gfx;
 
-typedef void *(*xrdp_encoder_h264_create_proc)(void);
+typedef void *(*xrdp_encoder_h264_create_proc)(
+    const struct xrdp_tconfig_gfx *config);
 typedef int (*xrdp_encoder_h264_delete_proc)(void *handle);
 typedef int (*xrdp_encoder_h264_encode_proc)(
     void *handle, int session, int left, int top,

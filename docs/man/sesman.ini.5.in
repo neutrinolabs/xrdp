@@ -76,15 +76,14 @@ executed instead of \fBDefaultWindowManager\fR.
 \fBDefaultWindowManager\fR=\fIfilename\fR
 Full path or relative path of the default startup script used by xrdp-sesman
 to start a session.  If the path is not a full path, it will be resolved as
-relative path to \fI@xrdpconfdir@\fR. If not specified, defaults to
-\fI@xrdpconfdir@/startwm.sh\fR.
+relative to the directory containing \fIsesman.ini\fR. If not specified,
+defaults to \fIstartwm.sh\fR in that directory.
 
 .TP
 \fBReconnectScript\fR=\fIfilename\fR
-Full path or relative path if the script which executed when users reconnects
-to the existing session. If the path is not a full path, it will be resolved as
-relative path to \fI@xrdpconfdir@\fR. If not specified, defaults to
-\fI@xrdpconfdir@/reconnectwm.sh\fR.
+Path of the script executed when a user reconnects to an existing session.
+Relative paths are resolved in the directory containing \fIsesman.ini\fR.
+Defaults to \fIreconnectwm.sh\fR in that directory.
 
 .TP
 \fBAlwaysRunReconnect\fR=\fI[yes|no]\fR

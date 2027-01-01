@@ -23,6 +23,18 @@
 
 #include "arch.h"
 
+struct list;
+
+/**
+ * Resolve a relative name next to the specified configuration file.
+ * Use the directory of the link, not its target, for a symlinked INI.
+ * Absolute names are copied unchanged.
+ * @return 0 on success; 1 if the result does not fit (never truncated).
+ */
+int
+file_config_path(char *dest, unsigned int size,
+                 const char *ini, const char *name);
+
 int
 file_read_sections(int fd, struct list *names);
 int

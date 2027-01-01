@@ -2735,20 +2735,24 @@ xrdp_mm_update_allowed_channels(struct xrdp_mm *self)
 
 /*****************************************************************************/
 static int
-xrdp_mm_get_sesman_port(char *port, int port_bytes)
+xrdp_mm_get_sesman_port(const char *xrdp_ini, char *port, int port_bytes)
 {
     int fd;
     int index;
     char *val;
-    char cfg_file[256];
+    char cfg_file[1024];
     struct list *names;
     struct list *values;
 
-    g_memset(cfg_file, 0, sizeof(char) * 256);
     /* An empty port selects sesman's default socket */
     port[0] = '\0';
     /* see if port is in sesman.ini file */
-    g_snprintf(cfg_file, 255, "%s/sesman.ini", XRDP_CFG_PATH);
+    if (file_config_path(cfg_file, sizeof(cfg_file),
+                         xrdp_ini, "sesman.ini") != 0)
+    {
+        LOG(LOG_LEVEL_ERROR, "Path to sesman.ini is too long");
+        return 1;
+    }
     fd = g_file_open_ro(cfg_file);
 
     if (fd >= 0)
@@ -3200,7 +3204,11 @@ xrdp_mm_scp_connect(struct xrdp_mm *self)
     char port_description[128];
     struct trans *t;
 
-    xrdp_mm_get_sesman_port(port, sizeof(port));
+    if (xrdp_mm_get_sesman_port(self->wm->session->xrdp_ini,
+                                port, sizeof(port)) != 0)
+    {
+        return NULL;
+    }
     scp_port_to_display_string(port,
                                port_description, sizeof(port_description));
 
@@ -4323,7 +4331,8 @@ static void
 server_init_xkb_layout(struct xrdp_mod *mod,
                        struct xrdp_client_info *client_info)
 {
-    xrdp_init_xkb_layout(client_info);
+    struct xrdp_wm *wm = (struct xrdp_wm *)mod->wm;
+    xrdp_init_xkb_layout(wm->session->xrdp_ini, client_info);
 }
 
 
