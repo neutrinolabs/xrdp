@@ -58,6 +58,7 @@ MaxBitrate =    0          # unspecified
 MaxFrameRate = 60.0
 
 [OpenH264.lan]
+FastUhd = true
 # inherits default
 
 [OpenH264.wan]

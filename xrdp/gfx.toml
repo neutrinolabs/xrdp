@@ -59,7 +59,11 @@ MaxBitrate =    0          # unspecified
 MaxFrameRate = 60.0
 
 [OpenH264.lan]
-# inherits default
+# Optional 3840x2160 fast mode for LAN and autodetected connections.
+# Uses 2, 4 or 8 slices per encoder depending on online CPUs, low
+# complexity, no background detection and no scene change detection.
+# This may reduce quality or throughput for concurrent sessions.
+# FastUhd = true
 
 [OpenH264.wan]
 TargetBitrate = 10_000_000
