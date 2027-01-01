@@ -95,6 +95,7 @@ xrdp_wm_create(struct xrdp_process *owner,
 {
     struct xrdp_wm *self;
     char event_name[256];
+    char gfx_file[1024];
     int pid;
 
     self = (struct xrdp_wm *)g_malloc(sizeof(struct xrdp_wm), 1);
@@ -132,6 +133,14 @@ xrdp_wm_create(struct xrdp_process *owner,
     self->cache = xrdp_cache_create(self, self->session, self->client_info);
     self->log = list_create();
     self->log->auto_free = 1;
+    /* xrdp_mm_create() can create an encoder immediately. Use the same
+     * per-session settings for codec selection and encoder setup. */
+    self->gfx_config = g_new0(struct xrdp_tconfig_gfx, 1);
+    if (file_config_path(gfx_file, sizeof(gfx_file),
+                         self->session->xrdp_ini, "gfx.toml") == 0)
+    {
+        tconfig_load_gfx(gfx_file, self->gfx_config);
+    }
     self->mm = xrdp_mm_create(self);
     /* this will use built in keymap or load from file */
     if (client_info->xrdp_keyboard_overrides.layout > 0 &&
@@ -140,20 +149,20 @@ xrdp_wm_create(struct xrdp_process *owner,
         LOG(LOG_LEVEL_INFO, "overrode keylayout %08X with %08X",
             client_info->keylayout,
             client_info->xrdp_keyboard_overrides.layout);
-        get_keymaps(client_info->xrdp_keyboard_overrides.layout,
+        get_keymaps(self->session->xrdp_ini,
+                    client_info->xrdp_keyboard_overrides.layout,
                     &(self->keymap));
     }
     else
     {
-        get_keymaps(client_info->keylayout, &(self->keymap));
+        get_keymaps(self->session->xrdp_ini, client_info->keylayout,
+                    &(self->keymap));
     }
     xrdp_wm_set_login_state(self, WMLS_RESET);
     self->target_surface = self->screen;
     self->current_surface_index = 0xffff; /* screen */
 
-    /* to store configuration from xrdp.ini, gfx.toml */
     self->xrdp_config = g_new0(struct xrdp_config, 1);
-    self->gfx_config = g_new0(struct xrdp_tconfig_gfx, 1);
 
     /* Load the channel config so libxrdp can check whether
        drdynvc is enabled or not */
@@ -678,8 +687,6 @@ xrdp_wm_init(struct xrdp_wm *self)
 
     load_xrdp_config(self->xrdp_config, self->session->xrdp_ini,
                      self->screen->bpp);
-
-    tconfig_load_gfx(XRDP_CFG_PATH "/gfx.toml", self->gfx_config);
 
     /* Remove a font loaded on the previous config */
     xrdp_font_delete(self->default_font);

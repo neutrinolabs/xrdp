@@ -9,6 +9,23 @@
 
 #include "xrdp.h"
 
+START_TEST(test_keymap_load__config_directory)
+{
+    struct xrdp_keymap km;
+    struct xrdp_client_info info;
+
+    /* A US fallback would produce 'y' for this scancode. */
+    memset(&km, 0, sizeof(km));
+    get_keymaps(XRDP_TOP_SRCDIR "/instfiles/custom.ini", 0x0407, &km);
+    ck_assert_int_eq(km.keys_noshift[0x15].sym, XK_z);
+
+    memset(&info, 0, sizeof(info));
+    info.xrdp_keyboard_overrides.layout = 0x0407;
+    xrdp_init_xkb_layout(XRDP_TOP_SRCDIR "/xrdp/custom.ini", &info);
+    ck_assert_str_eq(info.layout, "de");
+}
+END_TEST
+
 START_TEST(test_keymap_load__basic_load)
 {
     struct xrdp_keymap km;
@@ -96,6 +113,7 @@ make_suite_test_keymap_load(void)
     s = suite_create("KeymapLoad");
 
     tc_keymap_load = tcase_create("xrdp_keymap_load");
+    tcase_add_test(tc_keymap_load, test_keymap_load__config_directory);
     tcase_add_test(tc_keymap_load, test_keymap_load__basic_load);
 
     suite_add_tcase(s, tc_keymap_load);

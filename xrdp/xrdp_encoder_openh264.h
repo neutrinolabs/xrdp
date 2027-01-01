@@ -24,8 +24,10 @@
 
 #include "arch.h"
 
+struct xrdp_tconfig_gfx;
+
 void *
-xrdp_encoder_openh264_create(void);
+xrdp_encoder_openh264_create(const struct xrdp_tconfig_gfx *config);
 int
 xrdp_encoder_openh264_delete(void *handle);
 int

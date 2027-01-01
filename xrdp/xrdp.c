@@ -391,11 +391,11 @@ read_xrdp_ini_startup_params(struct xrdp_startup_params *startup_params)
 /*****************************************************************************/
 /* Basic sanity checks before any forking */
 static int
-xrdp_sanity_check(void)
+xrdp_sanity_check(const char *xrdp_ini)
 {
     int intval = 1;
     int host_be;
-    const char *key_file = XRDP_CFG_PATH "/rsakeys.ini";
+    char key_file[1024];
 
     /* check compiled endian with actual endian */
     host_be = !((int)(*(unsigned char *)(&intval)));
@@ -431,6 +431,13 @@ xrdp_sanity_check(void)
     if (sizeof(tui64) != 8)
     {
         g_writeln("unusable tui64 size, must be 8");
+        return 1;
+    }
+
+    if (file_config_path(key_file, sizeof(key_file),
+                         xrdp_ini, "rsakeys.ini") != 0)
+    {
+        g_writeln("Path to rsakeys.ini is too long");
         return 1;
     }
 
@@ -586,7 +593,7 @@ main(int argc, char **argv)
         g_exit(0);
     }
 
-    if (xrdp_sanity_check() != 0)
+    if (xrdp_sanity_check(startup_params.xrdp_ini) != 0)
     {
         g_writeln("Fatal error occurred, exiting");
         g_deinit();

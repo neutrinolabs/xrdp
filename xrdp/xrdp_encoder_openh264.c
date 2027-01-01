@@ -69,15 +69,13 @@ struct openh264_global
 
 /*****************************************************************************/
 void *
-xrdp_encoder_openh264_create(void)
+xrdp_encoder_openh264_create(const struct xrdp_tconfig_gfx *config)
 {
     struct openh264_global *og;
-    struct xrdp_tconfig_gfx gfxconfig;
 
     LOG_DEVEL(LOG_LEVEL_TRACE, "xrdp_encoder_openh264_create:");
     og = g_new0(struct openh264_global, 1);
-    tconfig_load_gfx(GFX_CONF, &gfxconfig);
-    memcpy(&og->openh264_param, &gfxconfig.openh264_param,
+    memcpy(&og->openh264_param, &config->openh264_param,
            sizeof(struct xrdp_tconfig_gfx_openh264_param) *
            NUM_CONNECTION_TYPES);
     return og;

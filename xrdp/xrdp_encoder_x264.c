@@ -53,16 +53,13 @@ struct x264_global
 
 /*****************************************************************************/
 void *
-xrdp_encoder_x264_create(void)
+xrdp_encoder_x264_create(const struct xrdp_tconfig_gfx *config)
 {
     LOG_DEVEL(LOG_LEVEL_TRACE, "xrdp_encoder_x264_create:");
 
     struct x264_global *xg;
-    struct xrdp_tconfig_gfx gfxconfig;
     xg = g_new0(struct x264_global, 1);
-    tconfig_load_gfx(GFX_CONF, &gfxconfig);
-
-    memcpy(&xg->x264_param, &gfxconfig.x264_param,
+    memcpy(&xg->x264_param, &config->x264_param,
            sizeof(struct xrdp_tconfig_gfx_x264_param) * NUM_CONNECTION_TYPES);
 
     return xg;

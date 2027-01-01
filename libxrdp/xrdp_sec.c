@@ -2559,7 +2559,7 @@ xrdp_sec_incoming(struct xrdp_sec *self)
     int index;
     char *item = NULL;
     char *value = NULL;
-    char key_file[256];
+    char key_file[1024];
 
     iso = self->mcs_layer->iso_layer;
 
@@ -2618,13 +2618,18 @@ xrdp_sec_incoming(struct xrdp_sec *self)
             LOG(LOG_LEVEL_DEBUG, "Using RDP security, and "
                 "reading the server configuration");
 
-            g_memset(key_file, 0, sizeof(char) * 256);
+            if (file_config_path(key_file, sizeof(key_file),
+                                 self->rdp_layer->session->xrdp_ini,
+                                 "rsakeys.ini") != 0)
+            {
+                LOG(LOG_LEVEL_ERROR, "Path to rsakeys.ini is too long");
+                return 1;
+            }
             g_random(self->server_random, 32);
             items = list_create();
             items->auto_free = 1;
             values = list_create();
             values->auto_free = 1;
-            g_snprintf(key_file, 255, "%s/rsakeys.ini", XRDP_CFG_PATH);
 
             if (file_by_name_read_section(key_file, "keys", items, values) != 0)
             {

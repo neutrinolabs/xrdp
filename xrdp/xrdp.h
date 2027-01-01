@@ -454,7 +454,7 @@ get_key_info_from_kbd_event(int keyboard_flags, int key_code, int *keys,
                             int caps_lock, int num_lock, int scroll_lock,
                             struct xrdp_keymap *keymap);
 int
-get_keymaps(int keylayout, struct xrdp_keymap *keymap);
+get_keymaps(const char *xrdp_ini, int keylayout, struct xrdp_keymap *keymap);
 
 int
 km_load_file(const char *filename, struct xrdp_keymap *keymap);
@@ -470,7 +470,7 @@ km_load_file(const char *filename, struct xrdp_keymap *keymap);
  * @param client_info Client info struct to initialise
  */
 void
-xrdp_init_xkb_layout(struct xrdp_client_info *client_info);
+xrdp_init_xkb_layout(const char *xrdp_ini, struct xrdp_client_info *client_info);
 
 /* xrdp_login_wnd.c */
 /**

@@ -141,10 +141,7 @@ set_h264_encoder_methods(struct xrdp_encoder *self)
 {
     const char *encoder_name = NULL;
 #if defined(XRDP_X264) && defined(XRDP_OPENH264)
-    struct xrdp_tconfig_gfx gfxconfig;
-    tconfig_load_gfx(GFX_CONF, &gfxconfig);
-
-    switch (gfxconfig.h264_encoder)
+    switch (self->mm->wm->gfx_config->h264_encoder)
     {
         case XTC_H264_OPENH264:
             encoder_name = "OpenH264";
@@ -999,7 +996,7 @@ gfx_wiretosurface1(struct xrdp_encoder *self,
         if (self->codec_handle_h264_gfx[mon_index] == NULL)
         {
             self->codec_handle_h264_gfx[mon_index] =
-                self->xrdp_encoder_h264_create();
+                self->xrdp_encoder_h264_create(self->mm->wm->gfx_config);
             if (self->codec_handle_h264_gfx[mon_index] == NULL)
             {
                 g_free(s->data);

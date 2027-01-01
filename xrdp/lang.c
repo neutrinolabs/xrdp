@@ -293,11 +293,20 @@ km_read_section(toml_table_t *tfile, const char *section_name,
 }
 
 /*****************************************************************************/
+static int
+keymap_path(char *dest, unsigned int size, const char *xrdp_ini, int layout)
+{
+    char name[32];
+    g_snprintf(name, sizeof(name), "km-%08x.toml", layout);
+    return file_config_path(dest, size, xrdp_ini, name);
+}
+
+/*****************************************************************************/
 int
-get_keymaps(int keylayout, struct xrdp_keymap *keymap)
+get_keymaps(const char *xrdp_ini, int keylayout, struct xrdp_keymap *keymap)
 {
     int basic_key_layout = keylayout & 0x0000ffff;
-    char filename[256];
+    char filename[1024];
     int layout_list[10];
     int layout_count = 0;
     int i;
@@ -313,11 +322,9 @@ get_keymaps(int keylayout, struct xrdp_keymap *keymap)
     /* search for a loadable layout in the list */
     for (i = 0; i < layout_count; ++i)
     {
-        // Convert key layout to a filename
-        g_snprintf(filename, sizeof(filename),
-                   XRDP_CFG_PATH "/km-%08x.toml", layout_list[i]);
-
-        if (km_load_file(filename, keymap) == 0)
+        if (keymap_path(filename, sizeof(filename), xrdp_ini,
+                        layout_list[i]) == 0 &&
+                km_load_file(filename, keymap) == 0)
         {
             return 0;
         }
@@ -411,13 +418,15 @@ km_load_file_general(const char *filename, int quiet,
  * @return True if layout supports caps lock
  */
 static int
-keylayout_supports_caps_lock(int keylayout)
+keylayout_supports_caps_lock(const char *xrdp_ini, int keylayout)
 {
-    char filename[256];
+    char filename[1024];
     struct km_general general;
 
-    g_snprintf(filename, sizeof(filename),
-               XRDP_CFG_PATH "/km-%08x.toml", keylayout);
+    if (keymap_path(filename, sizeof(filename), xrdp_ini, keylayout) != 0)
+    {
+        return km_general_default.caps_lock_supported;
+    }
 
     (void)km_load_file_general(filename, 1, &general);
 
@@ -804,10 +813,10 @@ read_toml_config(struct xrdp_client_info *client_info,
 
 /*****************************************************************************/
 void
-xrdp_init_xkb_layout(struct xrdp_client_info *client_info)
+xrdp_init_xkb_layout(const char *xrdp_ini, struct xrdp_client_info *client_info)
 {
     FILE *fp;
-    const char *keyboard_cfg_file = XRDP_CFG_PATH "/xrdp_keyboard.toml";
+    char keyboard_cfg_file[1024];
 
     const struct xrdp_keyboard_overrides *ko =
             &client_info->xrdp_keyboard_overrides;
@@ -848,6 +857,12 @@ xrdp_init_xkb_layout(struct xrdp_client_info *client_info)
         client_info->keyboard_subtype = 1;
     }
 
+    if (file_config_path(keyboard_cfg_file, sizeof(keyboard_cfg_file),
+                         xrdp_ini, "xrdp_keyboard.toml") != 0)
+    {
+        LOG(LOG_LEVEL_ERROR, "Path to xrdp_keyboard.toml is too long");
+        return;
+    }
     LOG(LOG_LEVEL_DEBUG, "keyboard_cfg_file %s", keyboard_cfg_file);
 
     if ((fp = fopen(keyboard_cfg_file, "r")) == NULL)
@@ -882,7 +897,7 @@ xrdp_init_xkb_layout(struct xrdp_client_info *client_info)
     // Initialise the rules and a few keycodes for xorgxrdp
     strlcpy(client_info->xkb_rules, scancode_get_xkb_rules(),
             sizeof(client_info->xkb_rules));
-    if (keylayout_supports_caps_lock(client_info->keylayout))
+    if (keylayout_supports_caps_lock(xrdp_ini, client_info->keylayout))
     {
         client_info->x11_keycode_caps_lock =
             scancode_to_x11_keycode(SCANCODE_CAPS_KEY);
